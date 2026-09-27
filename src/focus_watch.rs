@@ -1,0 +1,94 @@
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use thiserror::Error;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+};
+
+use crate::ipc;
+
+static TARGET: AtomicIsize = AtomicIsize::new(0);
+
+#[derive(Debug, Error)]
+pub enum FocusError {
+    #[error("could not watch focus changes (SetWinEventHook failed)")]
+    HookFailed,
+}
+
+pub fn should_hide(app_pid: u32, foreground_pid: u32, hide_on_focus_loss: bool) -> bool {
+    hide_on_focus_loss && foreground_pid != 0 && foreground_pid != app_pid
+}
+
+pub struct FocusHook(HWINEVENTHOOK);
+
+impl FocusHook {
+    pub fn install(target: HWND) -> Result<FocusHook, FocusError> {
+        TARGET.store(target.0 as isize, Ordering::Relaxed);
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(on_foreground),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_invalid() {
+            return Err(FocusError::HookFailed);
+        }
+        Ok(FocusHook(hook))
+    }
+}
+
+impl Drop for FocusHook {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWinEvent(self.0);
+        }
+    }
+}
+
+// Posts instead of handling inline so all app state is touched only from the message loop.
+unsafe extern "system" fn on_foreground(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let target = HWND(TARGET.load(Ordering::Relaxed) as *mut c_void);
+    PostMessageW(Some(target), ipc::WM_APP_FOREGROUND, WPARAM(0), LPARAM(hwnd.0 as isize))
+        .expect("post foreground change to main window");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hides_when_another_process_takes_focus() {
+        assert!(should_hide(10, 20, true));
+    }
+
+    #[test]
+    fn own_dialogs_do_not_hide() {
+        assert!(!should_hide(10, 10, true));
+    }
+
+    #[test]
+    fn disabled_never_hides() {
+        assert!(!should_hide(10, 20, false));
+    }
+
+    #[test]
+    fn no_foreground_window_does_not_hide() {
+        assert!(!should_hide(10, 0, true));
+    }
+}
