@@ -6,8 +6,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    SetForegroundWindow, TrackPopupMenu, HMENU, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use crate::ipc;
@@ -85,6 +85,14 @@ impl Tray {
     pub fn show_menu(&self) -> windows::core::Result<Option<MenuCommand>> {
         unsafe {
             let menu = CreatePopupMenu()?;
+            let result = self.track_menu(menu);
+            let destroy_result = DestroyMenu(menu);
+            result.and_then(|picked| destroy_result.map(|()| picked))
+        }
+    }
+
+    unsafe fn track_menu(&self, menu: HMENU) -> windows::core::Result<Option<MenuCommand>> {
+        unsafe {
             AppendMenuW(menu, MF_STRING, MenuCommand::Settings.id(), w!("Settings"))?;
             AppendMenuW(menu, MF_STRING, MenuCommand::ShowAll.id(), w!("Show all"))?;
             AppendMenuW(menu, MF_STRING, MenuCommand::Reload.id(), w!("Reload config"))?;
@@ -103,9 +111,7 @@ impl Tray {
                 self.hwnd,
                 None,
             );
-            let post_result = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-            DestroyMenu(menu)?;
-            post_result?;
+            PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0))?;
             Ok(MenuCommand::from_id(picked.0 as usize))
         }
     }
