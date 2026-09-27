@@ -329,6 +329,8 @@ impl App {
         let Some(window) = m.window.as_mut() else {
             return Ok(());
         };
+        // before the action: show() starts the slide and can still fail afterwards when Windows refuses focus
+        start_timer(hwnd, ANIM_TIMER, 10)?;
         match quake_window::toggle_action(window.kind(), window.is_focused()) {
             ToggleAction::Show => {
                 m.return_to = quake_window::focus_target(foreground, Some(window.hwnd()));
@@ -342,7 +344,6 @@ impl App {
             }
             ToggleAction::Focus => window.focus()?,
         }
-        start_timer(hwnd, ANIM_TIMER, 10)?;
         Ok(())
     }
 
