@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod app;
 mod autostart;
 mod config;
 mod focus_watch;
@@ -11,4 +12,14 @@ mod tray;
 mod win;
 mod window_finder;
 
-fn main() {}
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.as_slice() {
+        [] => app::run().map_err(|e| e.to_string()),
+        _ => Err(format!("unknown arguments: {}", args.join(" "))),
+    };
+    if let Err(message) = result {
+        win::error_box("airquake", &message);
+        std::process::exit(1);
+    }
+}

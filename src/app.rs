@@ -1,0 +1,484 @@
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use thiserror::Error;
+use windows::core::w;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, InSendMessage, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TranslateMessage,
+    MSG, WINDOW_EX_STYLE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    WS_OVERLAPPED,
+};
+
+use crate::config::{self, AppConfig, Config, ConfigError};
+use crate::focus_watch::{self, FocusError, FocusHook};
+use crate::hotkey::{self, Hotkey};
+use crate::ipc;
+use crate::quake_window::{self, PhaseKind, QuakeError, QuakeWindow, ToggleAction};
+use crate::tray::{MenuCommand, Tray};
+use crate::win;
+use crate::window_finder::{self, FindError, PendingLaunch};
+
+const ANIM_TIMER: usize = 1;
+const LAUNCH_TIMER: usize = 2;
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error("airquake is already running")]
+    AlreadyRunning,
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Focus(#[from] FocusError),
+    #[error("Windows error: {0}")]
+    Win(#[from] windows::core::Error),
+}
+
+#[derive(Debug, Error)]
+enum ActionError {
+    #[error(transparent)]
+    Quake(#[from] QuakeError),
+    #[error(transparent)]
+    Find(#[from] FindError),
+    #[error(transparent)]
+    Win(#[from] windows::core::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+struct Managed {
+    cfg: AppConfig,
+    registered: bool,
+    window: Option<QuakeWindow>,
+    pending: Option<PendingLaunch>,
+}
+
+struct App {
+    hwnd: HWND,
+    config_path: PathBuf,
+    tray: Tray,
+    taskbar: ITaskbarList,
+    apps: Vec<Managed>,
+    settings: Option<Child>,
+}
+
+struct SingleInstance(HANDLE);
+
+impl SingleInstance {
+    fn acquire() -> Result<SingleInstance, AppError> {
+        let handle = unsafe { CreateMutexW(None, true, w!("Local\\airquake"))? };
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(handle)? };
+            return Err(AppError::AlreadyRunning);
+        }
+        Ok(SingleInstance(handle))
+    }
+}
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+pub fn run() -> Result<(), AppError> {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
+    let _instance = SingleInstance::acquire()?;
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let config_path = config::config_path()?;
+    let cfg = config::load(&config_path)?;
+    let hwnd = create_main_window()?;
+    let tray = Tray::add(hwnd)?;
+    let taskbar: ITaskbarList = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)? };
+    unsafe { taskbar.HrInit()? };
+    let _focus = FocusHook::install(hwnd)?;
+    install_panic_hook();
+    let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None };
+    app.apply(cfg);
+    let result = message_loop(&mut app);
+    app.shutdown();
+    result
+}
+
+fn create_main_window() -> windows::core::Result<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance.into(),
+            lpszClassName: ipc::MAIN_CLASS,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err(windows::core::Error::from_thread());
+        }
+        TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+        // a hidden top-level window, because message-only windows get neither WM_ENDSESSION nor broadcasts
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            ipc::MAIN_CLASS,
+            w!("airquake"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar_created = TASKBAR_CREATED.load(Ordering::Relaxed);
+    if msg == ipc::WM_APP_TRAY && InSendMessage().as_bool() {
+        PostMessageW(Some(hwnd), msg, wparam, lparam).expect("repost tray message");
+        return LRESULT(0);
+    }
+    if taskbar_created != 0 && msg == taskbar_created {
+        PostMessageW(Some(hwnd), ipc::WM_APP_TASKBAR_CREATED, WPARAM(0), LPARAM(0)).expect("post taskbar created");
+        return LRESULT(0);
+    }
+    if msg == WM_ENDSESSION && wparam.0 != 0 {
+        // the session is ending; there is nobody left to report restore failures to
+        let _ = quake_window::restore_all();
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn message_loop(app: &mut App) -> Result<(), AppError> {
+    let mut msg = MSG::default();
+    loop {
+        let status = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        match status.0 {
+            -1 => return Err(windows::core::Error::from_thread().into()),
+            0 => return Ok(()),
+            _ => {}
+        }
+        match msg.message {
+            WM_HOTKEY => app.on_hotkey(msg.wParam.0 as i32),
+            WM_TIMER if msg.wParam.0 == ANIM_TIMER => app.on_anim_timer(),
+            WM_TIMER if msg.wParam.0 == LAUNCH_TIMER => app.on_launch_timer(),
+            ipc::WM_APP_RELOAD => app.reload(),
+            ipc::WM_APP_FOREGROUND => app.on_foreground(HWND(msg.lParam.0 as *mut c_void)),
+            ipc::WM_APP_TRAY => app.on_tray(msg.lParam),
+            ipc::WM_APP_TASKBAR_CREATED => {
+                if let Err(e) = app.tray.readd() {
+                    win::error_box("airquake", &format!("could not re-add the tray icon: {e}"));
+                }
+            }
+            _ => unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            },
+        }
+    }
+}
+
+fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        quake_window::restore_all();
+        win::error_box("airquake crashed", &info.to_string());
+        default(info);
+    }));
+}
+
+fn start_timer(hwnd: HWND, id: usize, ms: u32) -> windows::core::Result<()> {
+    if unsafe { SetTimer(Some(hwnd), id, ms, None) } == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+    Ok(())
+}
+
+impl App {
+    fn report(&self, name: &str, text: &str) {
+        if let Err(e) = self.tray.error(&format!("airquake - {name}"), text) {
+            win::error_box("airquake", &format!("{name} - {text}\n(tray notification failed: {e})"));
+        }
+    }
+
+    fn apply(&mut self, cfg: Config) {
+        let mut old = std::mem::take(&mut self.apps);
+        for (index, m) in old.iter().enumerate() {
+            if m.registered {
+                if let Err(e) = hotkey::unregister(Some(self.hwnd), index as i32 + 1) {
+                    self.report(&m.cfg.name, &format!("could not release hotkey {}: {e}", m.cfg.hotkey));
+                }
+            }
+        }
+        for (index, app_cfg) in cfg.apps.into_iter().enumerate() {
+            let hotkey = Hotkey::parse(&app_cfg.hotkey).expect("load() validated every hotkey");
+            let reused = old
+                .iter()
+                .position(|m| config::same_path(&m.cfg.exe, &app_cfg.exe))
+                .map(|i| old.remove(i));
+            let (window, pending) = reused.map_or((None, None), |m| (m.window, m.pending));
+            let registered = match hotkey::register(Some(self.hwnd), index as i32 + 1, hotkey) {
+                Ok(()) => true,
+                Err(e) => {
+                    self.report(&app_cfg.name, &format!("hotkey {} is taken by another program: {e}", app_cfg.hotkey));
+                    false
+                }
+            };
+            let mut managed = Managed { cfg: app_cfg, registered, window, pending };
+            if managed.window.is_none() && managed.pending.is_none() {
+                self.attach_existing(&mut managed);
+            }
+            self.apps.push(managed);
+        }
+        for m in old {
+            if let Some(window) = m.window {
+                if let Err(e) = window.release() {
+                    self.report(&m.cfg.name, &format!("could not restore window: {e}"));
+                }
+            }
+        }
+    }
+
+    fn attach_existing(&self, managed: &mut Managed) {
+        let found = window_finder::find_existing(&managed.cfg.exe)
+            .map_err(ActionError::from)
+            .and_then(|hwnd| hwnd.map(QuakeWindow::adopt).transpose().map_err(ActionError::from));
+        match found {
+            Ok(window) => managed.window = window,
+            Err(e) => self.report(&managed.cfg.name, &e.to_string()),
+        }
+    }
+
+    fn on_hotkey(&mut self, id: i32) {
+        let Some(index) = usize::try_from(id - 1).ok().filter(|&i| i < self.apps.len()) else {
+            return;
+        };
+        if let Err(e) = self.toggle(index) {
+            let name = self.apps[index].cfg.name.clone();
+            self.report(&name, &e.to_string());
+        }
+    }
+
+    fn toggle(&mut self, index: usize) -> Result<(), ActionError> {
+        let hwnd = self.hwnd;
+        let m = &mut self.apps[index];
+        if m.pending.is_some() {
+            return Ok(());
+        }
+        if m.window.as_ref().is_some_and(|w| !w.is_alive()) {
+            if let Some(dead) = m.window.take() {
+                dead.release()?;
+            }
+        }
+        if m.window.is_none() {
+            match window_finder::find_existing(&m.cfg.exe)? {
+                Some(found) => m.window = Some(QuakeWindow::adopt(found)?),
+                None => {
+                    m.pending = Some(window_finder::launch(&m.cfg.exe, &m.cfg.args)?);
+                    start_timer(hwnd, LAUNCH_TIMER, 100)?;
+                    return Ok(());
+                }
+            }
+        }
+        let Some(window) = m.window.as_mut() else {
+            return Ok(());
+        };
+        match quake_window::toggle_action(window.kind(), window.is_focused()) {
+            ToggleAction::Show => window.show(&m.cfg, &self.taskbar)?,
+            ToggleAction::Hide => window.hide(&m.cfg)?,
+            ToggleAction::Focus => window.focus()?,
+        }
+        start_timer(hwnd, ANIM_TIMER, 10)?;
+        Ok(())
+    }
+
+    fn on_launch_timer(&mut self) {
+        let mut waiting = false;
+        let mut problems = Vec::new();
+        for m in &mut self.apps {
+            let Some(pending) = &m.pending else { continue };
+            match window_finder::poll(pending) {
+                Ok(Some(found)) => {
+                    m.pending = None;
+                    let shown = QuakeWindow::adopt(found).and_then(|mut window| {
+                        let result = window.show(&m.cfg, &self.taskbar);
+                        m.window = Some(window);
+                        result
+                    });
+                    if let Err(e) = shown {
+                        problems.push((m.cfg.name.clone(), e.to_string()));
+                    }
+                }
+                Ok(None) if pending.started.elapsed() > LAUNCH_TIMEOUT => {
+                    m.pending = None;
+                    problems.push((m.cfg.name.clone(), format!("no window found within {}s", LAUNCH_TIMEOUT.as_secs())));
+                }
+                Ok(None) => waiting = true,
+                Err(e) => {
+                    m.pending = None;
+                    problems.push((m.cfg.name.clone(), e.to_string()));
+                }
+            }
+        }
+        for (name, text) in problems {
+            self.report(&name, &text);
+        }
+        if !waiting {
+            if let Err(e) = unsafe { KillTimer(Some(self.hwnd), LAUNCH_TIMER) } {
+                self.report("timer", &e.to_string());
+            }
+        }
+        if let Err(e) = start_timer(self.hwnd, ANIM_TIMER, 10) {
+            self.report("timer", &e.to_string());
+        }
+    }
+
+    fn on_anim_timer(&mut self) {
+        let now = Instant::now();
+        let mut animating = false;
+        let mut problems = Vec::new();
+        for m in &mut self.apps {
+            if m.window.as_ref().is_some_and(|w| !w.is_alive()) {
+                if let Some(dead) = m.window.take() {
+                    if let Err(e) = dead.release() {
+                        problems.push((m.cfg.name.clone(), e.to_string()));
+                    }
+                }
+                continue;
+            }
+            if let Some(window) = &mut m.window {
+                match window.step(now) {
+                    Ok(still) => animating |= still,
+                    Err(e) => problems.push((m.cfg.name.clone(), e.to_string())),
+                }
+            }
+        }
+        for (name, text) in problems {
+            self.report(&name, &text);
+        }
+        if !animating {
+            if let Err(e) = unsafe { KillTimer(Some(self.hwnd), ANIM_TIMER) } {
+                self.report("timer", &e.to_string());
+            }
+        }
+    }
+
+    fn on_foreground(&mut self, foreground: HWND) {
+        let foreground_pid = win::window_pid(foreground);
+        let mut problems = Vec::new();
+        for m in &mut self.apps {
+            let Some(window) = &mut m.window else { continue };
+            let visible = matches!(window.kind(), PhaseKind::Shown | PhaseKind::SlidingIn);
+            if visible && focus_watch::should_hide(window.pid(), foreground_pid, m.cfg.hide_on_focus_loss) {
+                if let Err(e) = window.hide(&m.cfg) {
+                    problems.push((m.cfg.name.clone(), e.to_string()));
+                }
+            }
+        }
+        for (name, text) in problems {
+            self.report(&name, &text);
+        }
+        if let Err(e) = start_timer(self.hwnd, ANIM_TIMER, 10) {
+            self.report("timer", &e.to_string());
+        }
+    }
+
+    fn on_tray(&mut self, lparam: LPARAM) {
+        let event = (lparam.0 & 0xFFFF) as u32;
+        if event != WM_LBUTTONUP && event != WM_RBUTTONUP {
+            return;
+        }
+        match self.tray.show_menu() {
+            Ok(Some(MenuCommand::Settings)) => {
+                if let Err(e) = self.open_settings() {
+                    self.report("settings", &e.to_string());
+                }
+            }
+            Ok(Some(MenuCommand::ShowAll)) => self.show_all(),
+            Ok(Some(MenuCommand::Reload)) => self.reload(),
+            Ok(Some(MenuCommand::Exit)) => unsafe { PostQuitMessage(0) },
+            Ok(None) => {}
+            Err(e) => self.report("tray", &e.to_string()),
+        }
+    }
+
+    fn open_settings(&mut self) -> Result<(), ActionError> {
+        if let Some(child) = &mut self.settings {
+            if child.try_wait()?.is_none() {
+                let pid = child.id();
+                for hwnd in win::top_level_windows()? {
+                    if win::is_candidate(hwnd) && win::window_pid(hwnd) == pid {
+                        unsafe {
+                            let _ = SetForegroundWindow(hwnd);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
+        let exe = std::env::current_exe()?;
+        self.settings = Some(Command::new(exe).arg("--settings").spawn()?);
+        Ok(())
+    }
+
+    fn show_all(&mut self) {
+        let mut problems = Vec::new();
+        for m in &mut self.apps {
+            let Some(window) = &mut m.window else { continue };
+            if matches!(window.kind(), PhaseKind::Hidden | PhaseKind::SlidingOut) {
+                if let Err(e) = window.show(&m.cfg, &self.taskbar) {
+                    problems.push((m.cfg.name.clone(), e.to_string()));
+                }
+            }
+        }
+        for (name, text) in problems {
+            self.report(&name, &text);
+        }
+        if let Err(e) = start_timer(self.hwnd, ANIM_TIMER, 10) {
+            self.report("timer", &e.to_string());
+        }
+    }
+
+    fn reload(&mut self) {
+        match config::load(&self.config_path) {
+            Ok(cfg) => self.apply(cfg),
+            Err(e) => self.report("config", &format!("config not reloaded, old bindings stay active. {e}")),
+        }
+    }
+
+    fn shutdown(&mut self) {
+        let mut failures = Vec::new();
+        for (index, m) in self.apps.iter().enumerate() {
+            if m.registered {
+                if let Err(e) = hotkey::unregister(Some(self.hwnd), index as i32 + 1) {
+                    failures.push(format!("{} hotkey - {e}", m.cfg.name));
+                }
+            }
+        }
+        for m in self.apps.drain(..) {
+            if let Some(window) = m.window {
+                if let Err(e) = window.release() {
+                    failures.push(format!("{} - {e}", m.cfg.name));
+                }
+            }
+        }
+        failures.extend(quake_window::restore_all().into_iter().map(|e| e.to_string()));
+        if !failures.is_empty() {
+            win::error_box("airquake could not restore everything", &failures.join("\n"));
+        }
+    }
+}
