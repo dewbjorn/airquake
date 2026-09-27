@@ -320,6 +320,7 @@ impl SettingsApp {
             return;
         }
         self.errors.clear();
+        normalize_hotkeys(&mut self.config);
         if let Err(e) = config::save(&self.path, &self.config) {
             self.status = Status::Error(e.to_string());
             return;
@@ -329,6 +330,12 @@ impl SettingsApp {
             Err(IpcError::NotRunning) => Status::Info("Saved. airquake is not running, changes apply when it starts.".into()),
             Err(e) => Status::Error(format!("Saved, but reload failed - {e}")),
         };
+    }
+}
+
+fn normalize_hotkeys(config: &mut Config) {
+    for app in &mut config.apps {
+        app.hotkey = Hotkey::parse(&app.hotkey).expect("validate() checked every hotkey").to_string();
     }
 }
 
@@ -371,6 +378,15 @@ mod tests {
         assert_eq!(capture_label(false, false, false), "Press keys... (Esc cancels)");
         assert_eq!(capture_label(true, true, false), "Ctrl+Alt+... (Esc cancels)");
         assert_eq!(capture_label(false, false, true), "Shift+... (Esc cancels)");
+    }
+
+    #[test]
+    fn normalize_hotkeys_rewrites_to_canonical_names() {
+        let mut app = AppConfig::template();
+        app.hotkey = "alt + ctrl + `".into();
+        let mut config = Config { apps: vec![app] };
+        normalize_hotkeys(&mut config);
+        assert_eq!(config.apps[0].hotkey, "Ctrl+Alt+Backquote");
     }
 
     #[test]
