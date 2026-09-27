@@ -33,6 +33,8 @@ pub struct AppConfig {
     pub hide_from_taskbar: bool,
     #[serde(default)]
     pub hide_title_bar: bool,
+    #[serde(default = "yes")]
+    pub enabled: bool,
 }
 
 impl AppConfig {
@@ -49,6 +51,7 @@ impl AppConfig {
             always_on_top: true,
             hide_from_taskbar: true,
             hide_title_bar: false,
+            enabled: true,
         }
     }
 }
@@ -134,16 +137,17 @@ pub fn validate(config: &Config, exe_exists: impl Fn(&Path) -> bool) -> Result<(
             fail("exe", "choose a program".into());
         } else if !exe_exists(&app.exe) {
             fail("exe", format!("program not found: {}", app.exe.display()));
-        } else if let Some(other) = config.apps[..index].iter().find(|a| same_path(&a.exe, &app.exe)) {
+        } else if let Some(other) = config.apps[..index].iter().find(|a| app.enabled && a.enabled && same_path(&a.exe, &app.exe)) {
             fail("exe", format!("same program as '{}'", other.name));
         }
         match Hotkey::parse(&app.hotkey) {
-            Ok(hotkey) => match hotkeys.get(&hotkey) {
+            Ok(hotkey) if app.enabled => match hotkeys.get(&hotkey) {
                 Some(&other) => fail("hotkey", format!("same hotkey as '{}'", config.apps[other].name)),
                 None => {
                     hotkeys.insert(hotkey, index);
                 }
             },
+            Ok(_) => {}
             Err(e) => fail("hotkey", e.to_string()),
         }
         if !(10..=100).contains(&app.width_pct) {
@@ -203,6 +207,7 @@ mod tests {
             always_on_top: true,
             hide_from_taskbar: true,
             hide_title_bar: false,
+            enabled: true,
         }
     }
 
@@ -274,6 +279,29 @@ mod tests {
         let errors = validate(&config, all_exist).unwrap_err();
         assert_eq!((errors[0].app_index, errors[0].field), (1, "exe"));
         assert_eq!(errors[0].message, "same program as 'A'");
+    }
+
+    #[test]
+    fn parse_defaults_enabled_to_true() {
+        assert!(parse(MINIMAL).unwrap().apps[0].enabled);
+        assert!(AppConfig::template().enabled);
+    }
+
+    #[test]
+    fn disabled_apps_do_not_conflict() {
+        let mut off = sample("B", r"C:\a.exe", "Ctrl+Alt+A");
+        off.enabled = false;
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+Alt+A"), off] };
+        assert_eq!(validate(&config, all_exist), Ok(()));
+    }
+
+    #[test]
+    fn disabled_apps_still_need_valid_fields() {
+        let mut off = sample("", r"C:\a.exe", "Nope");
+        off.enabled = false;
+        let errors = validate(&Config { apps: vec![off] }, all_exist).unwrap_err();
+        let fields: Vec<&str> = errors.iter().map(|e| e.field).collect();
+        assert_eq!(fields, ["name", "hotkey"]);
     }
 
     #[test]

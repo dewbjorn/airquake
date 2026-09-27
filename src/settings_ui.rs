@@ -78,7 +78,9 @@ impl SettingsApp {
     fn app_list(&mut self, ui: &mut egui::Ui) {
         for (index, app) in self.config.apps.iter().enumerate() {
             let flagged = self.errors.iter().any(|e| e.app_index == index);
-            let label = if flagged { format!("{} (!)", app.name) } else { app.name.clone() };
+            let off = if app.enabled { "" } else { " (off)" };
+            let flag = if flagged { " (!)" } else { "" };
+            let label = format!("{}{off}{flag}", app.name);
             if ui.selectable_label(self.selected == Some(index), label).clicked() {
                 self.selected = Some(index);
             }
@@ -102,6 +104,10 @@ impl SettingsApp {
         let errors = self.errors.clone();
         let app = &mut self.config.apps[index];
         egui::Grid::new("form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("");
+            ui.checkbox(&mut app.enabled, "Enabled");
+            ui.end_row();
+
             ui.label("Name");
             ui.vertical(|ui| {
                 ui.text_edit_singleline(&mut app.name);

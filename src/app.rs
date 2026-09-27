@@ -254,7 +254,8 @@ impl App {
                 }
             }
         }
-        for (index, app_cfg) in cfg.apps.into_iter().enumerate() {
+        for app_cfg in cfg.apps.into_iter().filter(|a| a.enabled) {
+            let index = self.apps.len();
             let hotkey = Hotkey::parse(&app_cfg.hotkey).expect("load() validated every hotkey");
             let reused = old
                 .iter()
