@@ -11,6 +11,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, uint flags);
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
@@ -49,6 +50,7 @@ try {
     Start-Sleep -Milliseconds 1000
     Check 'airquake is running' (-not $aq.HasExited)
 
+    $before = [W]::GetForegroundWindow()
     Press-Hotkey
     $hwnd = [IntPtr]::Zero
     for ($i = 0; $i -lt 100 -and $hwnd -eq [IntPtr]::Zero; $i++) {
@@ -82,6 +84,7 @@ try {
     Press-Hotkey
     Start-Sleep -Milliseconds 800
     Check 'hidden after second press' (-not [W]::IsWindowVisible($hwnd))
+    Check 'focus returned to the window focused before' ([W]::GetForegroundWindow() -eq $before)
 
     Press-Hotkey
     Start-Sleep -Milliseconds 800

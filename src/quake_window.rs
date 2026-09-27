@@ -125,6 +125,10 @@ impl QuakeWindow {
         Ok(QuakeWindow { hwnd, pid, style, insets, phase: Phase::Hidden, shown: Rect::default(), hidden_top: 0, current_top: 0 })
     }
 
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     pub fn pid(&self) -> u32 {
         self.pid
     }
@@ -229,6 +233,17 @@ impl QuakeWindow {
             None => Ok(()),
         }
     }
+}
+
+pub fn focus_target(foreground: HWND, own: Option<HWND>) -> Option<HWND> {
+    (!foreground.is_invalid() && Some(foreground) != own).then_some(foreground)
+}
+
+pub fn return_focus(target: HWND) -> Result<(), QuakeError> {
+    if !unsafe { IsWindow(Some(target)) }.as_bool() {
+        return Ok(());
+    }
+    set_foreground(target)
 }
 
 fn set_foreground(hwnd: HWND) -> Result<(), QuakeError> {
@@ -354,5 +369,15 @@ mod tests {
         let measured = Insets { left: 7, top: 0, right: 7, bottom: 7 };
         assert_eq!(shown_insets(measured, true), Insets::default());
         assert_eq!(shown_insets(measured, false), measured);
+    }
+
+    #[test]
+    fn focus_target_remembers_other_windows_only() {
+        let own = HWND(1 as *mut c_void);
+        let other = HWND(2 as *mut c_void);
+        assert_eq!(focus_target(other, Some(own)), Some(other));
+        assert_eq!(focus_target(other, None), Some(other));
+        assert_eq!(focus_target(own, Some(own)), None);
+        assert_eq!(focus_target(HWND::default(), Some(own)), None);
     }
 }

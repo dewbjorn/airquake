@@ -14,7 +14,7 @@ use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CON
 use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, InSendMessage, KillTimer, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TranslateMessage,
+    GetForegroundWindow, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TranslateMessage,
     MSG, WINDOW_EX_STYLE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
     WS_OVERLAPPED,
 };
@@ -63,6 +63,7 @@ struct Managed {
     registered: bool,
     window: Option<QuakeWindow>,
     pending: Option<PendingLaunch>,
+    return_to: Option<HWND>,
 }
 
 struct App {
@@ -267,7 +268,7 @@ impl App {
                     false
                 }
             };
-            let mut managed = Managed { cfg: app_cfg, registered, window, pending };
+            let mut managed = Managed { cfg: app_cfg, registered, window, pending, return_to: None };
             if managed.window.is_none() && managed.pending.is_none() {
                 self.attach_existing(&mut managed);
             }
@@ -304,6 +305,7 @@ impl App {
 
     fn toggle(&mut self, index: usize) -> Result<(), ActionError> {
         let hwnd = self.hwnd;
+        let foreground = unsafe { GetForegroundWindow() };
         let m = &mut self.apps[index];
         if m.pending.is_some() {
             return Ok(());
@@ -318,6 +320,7 @@ impl App {
                 Some(found) => m.window = Some(QuakeWindow::adopt(found)?),
                 None => {
                     m.pending = Some(window_finder::launch(&m.cfg.exe, &m.cfg.args)?);
+                    m.return_to = quake_window::focus_target(foreground, None);
                     start_timer(hwnd, LAUNCH_TIMER, 100)?;
                     return Ok(());
                 }
@@ -327,8 +330,16 @@ impl App {
             return Ok(());
         };
         match quake_window::toggle_action(window.kind(), window.is_focused()) {
-            ToggleAction::Show => window.show(&m.cfg, &self.taskbar)?,
-            ToggleAction::Hide => window.hide(&m.cfg)?,
+            ToggleAction::Show => {
+                m.return_to = quake_window::focus_target(foreground, Some(window.hwnd()));
+                window.show(&m.cfg, &self.taskbar)?;
+            }
+            ToggleAction::Hide => {
+                window.hide(&m.cfg)?;
+                if let Some(target) = m.return_to.take() {
+                    quake_window::return_focus(target)?;
+                }
+            }
             ToggleAction::Focus => window.focus()?,
         }
         start_timer(hwnd, ANIM_TIMER, 10)?;
