@@ -1,0 +1,341 @@
+use std::collections::HashMap;
+use std::env;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::hotkey::Hotkey;
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppConfig {
+    pub name: String,
+    pub exe: PathBuf,
+    #[serde(default)]
+    pub args: String,
+    pub hotkey: String,
+    pub width_pct: u32,
+    pub height_pct: u32,
+    pub animation_ms: u32,
+    #[serde(default = "yes")]
+    pub hide_on_focus_loss: bool,
+    #[serde(default = "yes")]
+    pub always_on_top: bool,
+    #[serde(default = "yes")]
+    pub hide_from_taskbar: bool,
+}
+
+impl AppConfig {
+    pub fn template() -> AppConfig {
+        AppConfig {
+            name: "New app".into(),
+            exe: PathBuf::new(),
+            args: String::new(),
+            hotkey: String::new(),
+            width_pct: 100,
+            height_pct: 40,
+            animation_ms: 150,
+            hide_on_focus_loss: true,
+            always_on_top: true,
+            hide_from_taskbar: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub apps: Vec<AppConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldError {
+    pub app_index: usize,
+    pub field: &'static str,
+    pub message: String,
+}
+
+impl fmt::Display for FieldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "apps[{}].{}: {}", self.app_index, self.field, self.message)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("APPDATA is not set, cannot locate the config file")]
+    NoAppData,
+    #[error("cannot read {}: {source}", .path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("{} is not valid config JSON: {source}", .path.display())]
+    Parse { path: PathBuf, source: serde_json::Error },
+    #[error("{} has problems:\n{}", .path.display(), join_errors(.errors))]
+    Invalid { path: PathBuf, errors: Vec<FieldError> },
+    #[error("cannot write {}: {source}", .path.display())]
+    Write { path: PathBuf, source: io::Error },
+}
+
+fn join_errors(errors: &[FieldError]) -> String {
+    errors.iter().map(FieldError::to_string).collect::<Vec<_>>().join("\n")
+}
+
+pub fn config_path() -> Result<PathBuf, ConfigError> {
+    if let Some(path) = env::var_os("AIRQUAKE_CONFIG") {
+        return Ok(PathBuf::from(path));
+    }
+    let appdata = env::var_os("APPDATA").ok_or(ConfigError::NoAppData)?;
+    Ok(PathBuf::from(appdata).join("airquake").join("config.json"))
+}
+
+pub fn parse(text: &str) -> Result<Config, serde_json::Error> {
+    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+pub fn read_or_create(path: &Path) -> Result<Config, ConfigError> {
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text).map_err(|source| ConfigError::Parse { path: path.to_owned(), source }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let config = Config::default();
+            save(path, &config)?;
+            Ok(config)
+        }
+        Err(source) => Err(ConfigError::Read { path: path.to_owned(), source }),
+    }
+}
+
+pub fn load(path: &Path) -> Result<Config, ConfigError> {
+    let config = read_or_create(path)?;
+    validate(&config, exe_exists).map_err(|errors| ConfigError::Invalid { path: path.to_owned(), errors })?;
+    Ok(config)
+}
+
+pub fn validate(config: &Config, exe_exists: impl Fn(&Path) -> bool) -> Result<(), Vec<FieldError>> {
+    let mut errors = Vec::new();
+    let mut hotkeys: HashMap<Hotkey, usize> = HashMap::new();
+    for (index, app) in config.apps.iter().enumerate() {
+        let mut fail = |field: &'static str, message: String| {
+            errors.push(FieldError { app_index: index, field, message })
+        };
+        if app.name.trim().is_empty() {
+            fail("name", "name must not be empty".into());
+        }
+        if app.exe.as_os_str().is_empty() {
+            fail("exe", "choose a program".into());
+        } else if !exe_exists(&app.exe) {
+            fail("exe", format!("program not found: {}", app.exe.display()));
+        } else if let Some(other) = config.apps[..index].iter().find(|a| same_path(&a.exe, &app.exe)) {
+            fail("exe", format!("same program as '{}'", other.name));
+        }
+        match Hotkey::parse(&app.hotkey) {
+            Ok(hotkey) => match hotkeys.get(&hotkey) {
+                Some(&other) => fail("hotkey", format!("same hotkey as '{}'", config.apps[other].name)),
+                None => {
+                    hotkeys.insert(hotkey, index);
+                }
+            },
+            Err(e) => fail("hotkey", e.to_string()),
+        }
+        if !(10..=100).contains(&app.width_pct) {
+            fail("width_pct", "width must be 10-100%".into());
+        }
+        if !(10..=100).contains(&app.height_pct) {
+            fail("height_pct", "height must be 10-100%".into());
+        }
+        if app.animation_ms > 1000 {
+            fail("animation_ms", "slide duration must be 0-1000 ms".into());
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
+    let write_err = |source: io::Error| ConfigError::Write { path: path.to_owned(), source };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(write_err)?;
+    }
+    let text = serde_json::to_string_pretty(config).expect("config always serializes");
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text).map_err(write_err)?;
+    fs::rename(&tmp, path).map_err(write_err)
+}
+
+pub fn exe_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).map(|m| !m.is_dir()).unwrap_or(false)
+}
+
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    normalize(a) == normalize(b)
+}
+
+fn normalize(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(name: &str, exe: &str, hotkey: &str) -> AppConfig {
+        AppConfig {
+            name: name.into(),
+            exe: PathBuf::from(exe),
+            args: String::new(),
+            hotkey: hotkey.into(),
+            width_pct: 100,
+            height_pct: 40,
+            animation_ms: 150,
+            hide_on_focus_loss: true,
+            always_on_top: true,
+            hide_from_taskbar: true,
+        }
+    }
+
+    fn all_exist(_: &Path) -> bool {
+        true
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("airquake-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    const MINIMAL: &str = r#"{"apps":[{"name":"T","exe":"C:\\t.exe","hotkey":"Ctrl+A","width_pct":50,"height_pct":50,"animation_ms":0}]}"#;
+
+    #[test]
+    fn parse_defaults_booleans_to_true_and_args_to_empty() {
+        let app = &parse(MINIMAL).unwrap().apps[0];
+        assert!(app.hide_on_focus_loss && app.always_on_top && app.hide_from_taskbar);
+        assert_eq!(app.args, "");
+    }
+
+    #[test]
+    fn parse_rejects_unknown_field() {
+        let text = MINIMAL.replace("width_pct", "widht_pct");
+        assert!(parse(&text).unwrap_err().to_string().contains("widht_pct"));
+    }
+
+    #[test]
+    fn parse_accepts_utf8_bom() {
+        let text = format!("\u{feff}{MINIMAL}");
+        assert_eq!(parse(&text).unwrap().apps.len(), 1);
+    }
+
+    #[test]
+    fn validate_accepts_good_config() {
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", r"C:\b.exe", "Ctrl+B")] };
+        assert_eq!(validate(&config, all_exist), Ok(()));
+    }
+
+    #[test]
+    fn validate_reports_missing_and_empty_exe() {
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", "", "Ctrl+B")] };
+        let errors = validate(&config, |_| false).unwrap_err();
+        assert_eq!(errors.len(), 2);
+        assert_eq!((errors[0].app_index, errors[0].field), (0, "exe"));
+        assert!(errors[0].message.contains(r"C:\a.exe"));
+        assert_eq!(errors[1].message, "choose a program");
+    }
+
+    #[test]
+    fn validate_catches_duplicate_hotkey_spelled_differently() {
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+Alt+A"), sample("B", r"C:\b.exe", "alt+ctrl+a")] };
+        let errors = validate(&config, all_exist).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!((errors[0].app_index, errors[0].field), (1, "hotkey"));
+        assert_eq!(errors[0].message, "same hotkey as 'A'");
+    }
+
+    #[test]
+    fn validate_catches_duplicate_exe() {
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", "c:/A.EXE", "Ctrl+B")] };
+        let errors = validate(&config, all_exist).unwrap_err();
+        assert_eq!((errors[0].app_index, errors[0].field), (1, "exe"));
+        assert_eq!(errors[0].message, "same program as 'A'");
+    }
+
+    #[test]
+    fn validate_checks_ranges_name_and_hotkey() {
+        let mut app = sample(" ", r"C:\a.exe", "A");
+        app.width_pct = 5;
+        app.height_pct = 101;
+        app.animation_ms = 1001;
+        let errors = validate(&Config { apps: vec![app] }, all_exist).unwrap_err();
+        let fields: Vec<&str> = errors.iter().map(|e| e.field).collect();
+        assert_eq!(fields, ["name", "hotkey", "width_pct", "height_pct", "animation_ms"]);
+    }
+
+    #[test]
+    fn field_error_display() {
+        let e = FieldError { app_index: 1, field: "hotkey", message: "bad".into() };
+        assert_eq!(e.to_string(), "apps[1].hotkey: bad");
+    }
+
+    #[test]
+    fn read_or_create_writes_empty_config() {
+        let dir = temp_dir("create");
+        let path = dir.join("config.json");
+        assert_eq!(read_or_create(&path).unwrap(), Config::default());
+        assert_eq!(parse(&fs::read_to_string(&path).unwrap()).unwrap(), Config::default());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_then_read_round_trips() {
+        let dir = temp_dir("roundtrip");
+        let path = dir.join("config.json");
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A")] };
+        save(&path, &config).unwrap();
+        assert_eq!(read_or_create(&path).unwrap(), config);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_rejects_invalid_config() {
+        let dir = temp_dir("invalid");
+        let path = dir.join("config.json");
+        save(&path, &Config { apps: vec![sample("A", r"C:\does-not-exist.exe", "Ctrl+A")] }).unwrap();
+        assert!(matches!(load(&path), Err(ConfigError::Invalid { .. })));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exe_exists_checks_files_only() {
+        let dir = temp_dir("exists");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("x.exe");
+        fs::write(&file, b"").unwrap();
+        assert!(exe_exists(&file));
+        assert!(!exe_exists(&dir));
+        assert!(!exe_exists(&dir.join("missing.exe")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exe_exists_accepts_app_execution_alias() {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+        let alias = PathBuf::from(local).join(r"Microsoft\WindowsApps\wt.exe");
+        if fs::symlink_metadata(&alias).is_err() {
+            return;
+        }
+        assert!(exe_exists(&alias));
+    }
+
+    #[test]
+    fn same_path_ignores_case_and_slashes() {
+        assert!(same_path(Path::new(r"C:\Apps\X.exe"), Path::new("c:/apps/x.EXE")));
+        assert!(!same_path(Path::new(r"C:\Apps\X.exe"), Path::new(r"C:\Apps\Y.exe")));
+    }
+}
