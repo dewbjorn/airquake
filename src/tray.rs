@@ -69,7 +69,7 @@ impl Tray {
             hIcon: unsafe { LoadIconW(None, IDI_APPLICATION)? },
             ..Default::default()
         };
-        copy_wide(&mut data.szTip, "airquake");
+        copy_wide(&mut data.szTip, "Airquake");
         Ok(data)
     }
 

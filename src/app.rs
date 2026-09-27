@@ -37,7 +37,7 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("airquake is already running")]
+    #[error("Airquake is already running")]
     AlreadyRunning,
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -133,7 +133,7 @@ fn create_main_window() -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             ipc::MAIN_CLASS,
-            w!("airquake"),
+            w!("Airquake"),
             WS_OVERLAPPED,
             0,
             0,
@@ -183,7 +183,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::Tray(lparam) => app.on_tray(lparam),
             Event::TaskbarCreated => {
                 if let Err(e) = app.tray.readd() {
-                    win::error_box("airquake", &format!("could not re-add the tray icon: {e}"));
+                    win::error_box("Airquake", &format!("could not re-add the tray icon: {e}"));
                 }
             }
             Event::Dispatch => unsafe {
@@ -227,7 +227,7 @@ fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         quake_window::restore_all();
-        win::error_box("airquake crashed", &info.to_string());
+        win::error_box("Airquake crashed", &info.to_string());
         default(info);
     }));
 }
@@ -252,8 +252,8 @@ fn start_timer(hwnd: HWND, id: usize, ms: u32) -> windows::core::Result<()> {
 
 impl App {
     fn report(&self, name: &str, text: &str) {
-        if let Err(e) = self.tray.error(&format!("airquake - {name}"), text) {
-            win::error_box("airquake", &format!("{name} - {text}\n(tray notification failed: {e})"));
+        if let Err(e) = self.tray.error(&format!("Airquake - {name}"), text) {
+            win::error_box("Airquake", &format!("{name} - {text}\n(tray notification failed: {e})"));
         }
     }
 
@@ -548,7 +548,7 @@ impl App {
         }
         failures.extend(quake_window::restore_all().into_iter().map(|e| e.to_string()));
         if !failures.is_empty() {
-            win::error_box("airquake could not restore everything", &failures.join("\n"));
+            win::error_box("Airquake could not restore everything", &failures.join("\n"));
         }
     }
 }

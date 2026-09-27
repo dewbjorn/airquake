@@ -52,7 +52,7 @@ pub fn run() -> Result<(), SettingsError> {
     let screens = win::screens().map_err(SettingsError::Screens)?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("airquake settings")
+            .with_title("Airquake settings")
             .with_inner_size([760.0, 520.0]),
         ..Default::default()
     };
@@ -66,7 +66,7 @@ pub fn run() -> Result<(), SettingsError> {
         autostart_value,
         screens,
     };
-    eframe::run_native("airquake settings", options, Box::new(move |_cc| Ok(Box::new(app))))?;
+    eframe::run_native("Airquake settings", options, Box::new(move |_cc| Ok(Box::new(app))))?;
     Ok(())
 }
 
@@ -280,8 +280,8 @@ impl SettingsApp {
             return;
         }
         self.status = match ipc::post_reload() {
-            Ok(()) => Status::Info("Saved. airquake reloaded the config.".into()),
-            Err(IpcError::NotRunning) => Status::Info("Saved. airquake is not running, changes apply when it starts.".into()),
+            Ok(()) => Status::Info("Saved. Airquake reloaded the config.".into()),
+            Err(IpcError::NotRunning) => Status::Info("Saved. Airquake is not running, changes apply when it starts.".into()),
             Err(e) => Status::Error(format!("Saved, but reload failed - {e}")),
         };
     }

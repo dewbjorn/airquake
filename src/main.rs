@@ -21,7 +21,7 @@ fn main() {
         _ => Err(format!("unknown arguments: {}", args.join(" "))),
     };
     if let Err(message) = result {
-        win::error_box("airquake", &message);
+        win::error_box("Airquake", &message);
         std::process::exit(1);
     }
 }

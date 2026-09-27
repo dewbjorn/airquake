@@ -11,7 +11,7 @@ pub const WM_APP_TASKBAR_CREATED: u32 = WM_APP + 4;
 
 #[derive(Debug, Error)]
 pub enum IpcError {
-    #[error("airquake is not running")]
+    #[error("Airquake is not running")]
     NotRunning,
     #[error(transparent)]
     Win(#[from] windows::core::Error),

@@ -22,7 +22,7 @@ use crate::win;
 pub enum QuakeError {
     #[error("{0}")]
     Win(#[from] windows::core::Error),
-    #[error("the window runs as administrator and airquake does not, so it cannot control it")]
+    #[error("the window runs as administrator and Airquake does not, so it cannot control it")]
     Elevated,
     #[error("Windows refused to bring the window to the front")]
     Focus,
