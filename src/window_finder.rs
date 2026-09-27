@@ -103,8 +103,10 @@ pub fn launch(exe: &Path, args: &str) -> Result<PendingLaunch, FindError> {
     }
     .map_err(|source| FindError::Launch { exe: exe.to_owned(), source })?;
     unsafe {
-        CloseHandle(info.hThread)?;
-        CloseHandle(info.hProcess)?;
+        let thread = CloseHandle(info.hThread);
+        let process = CloseHandle(info.hProcess);
+        thread?;
+        process?;
     }
     Ok(PendingLaunch { pid: info.dwProcessId, exe: exe.to_owned(), before, started: Instant::now() })
 }
