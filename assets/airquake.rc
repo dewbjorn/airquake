@@ -1,0 +1,2 @@
+// id 1 is the icon Explorer shows for the exe; tray.rs loads it by the same id
+1 ICON "airquake.ico"

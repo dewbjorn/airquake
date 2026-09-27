@@ -20,6 +20,8 @@ pub enum SettingsError {
     Io(#[from] std::io::Error),
     #[error("cannot list the monitors: {0}")]
     Screens(windows::core::Error),
+    #[error("the built-in window icon is broken: {0}")]
+    Icon(String),
     #[error("settings window failed: {0}")]
     Gui(#[from] eframe::Error),
 }
@@ -40,6 +42,10 @@ fn monitor_options(screens: &[Screen], current: Monitor) -> Vec<(Monitor, String
     options
 }
 
+fn window_icon() -> Result<egui::IconData, SettingsError> {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/airquake.png")).map_err(|e| SettingsError::Icon(e.to_string()))
+}
+
 const EDGES: [(Edge, &str); 4] =
     [(Edge::Top, "Top"), (Edge::Bottom, "Bottom"), (Edge::Left, "Left"), (Edge::Right, "Right")];
 
@@ -53,6 +59,7 @@ pub fn run() -> Result<(), SettingsError> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Airquake settings")
+            .with_icon(window_icon()?)
             .with_inner_size([760.0, 520.0]),
         ..Default::default()
     };
@@ -322,6 +329,12 @@ mod tests {
     fn monitor_options_keep_a_disconnected_choice() {
         let options = monitor_options(&[screen(1, 0, true)], Monitor::Number(3));
         assert_eq!(options.last().unwrap(), &(Monitor::Number(3), "3 (not connected)".to_string()));
+    }
+
+    #[test]
+    fn window_icon_decodes() {
+        let icon = window_icon().unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
     }
 
     #[test]

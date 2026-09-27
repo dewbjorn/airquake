@@ -4,16 +4,34 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_MESSAGE,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, HMENU, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics, LoadImageW,
+    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IMAGE_ICON, LR_DEFAULTCOLOR,
+    MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use crate::ipc;
 use crate::win::copy_wide;
 
 const ICON_ID: u32 = 1;
+// matches the id in assets/airquake.rc
+const APP_ICON_RESOURCE: u16 = 1;
+
+fn load_app_icon() -> windows::core::Result<HICON> {
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        let image = LoadImageW(
+            Some(module.into()),
+            PCWSTR(APP_ICON_RESOURCE as usize as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        )?;
+        Ok(HICON(image.0))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
@@ -46,35 +64,36 @@ impl MenuCommand {
 
 pub struct Tray {
     hwnd: HWND,
+    icon: HICON,
 }
 
 impl Tray {
     pub fn add(hwnd: HWND) -> windows::core::Result<Tray> {
-        let tray = Tray { hwnd };
+        let tray = Tray { hwnd, icon: load_app_icon()? };
         tray.readd()?;
         Ok(tray)
     }
 
     pub fn readd(&self) -> windows::core::Result<()> {
-        notify(NIM_ADD, &self.data()?)
+        notify(NIM_ADD, &self.data())
     }
 
-    fn data(&self) -> windows::core::Result<NOTIFYICONDATAW> {
+    fn data(&self) -> NOTIFYICONDATAW {
         let mut data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
             uID: ICON_ID,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: ipc::WM_APP_TRAY,
-            hIcon: unsafe { LoadIconW(None, IDI_APPLICATION)? },
+            hIcon: self.icon,
             ..Default::default()
         };
         copy_wide(&mut data.szTip, "Airquake");
-        Ok(data)
+        data
     }
 
     pub fn error(&self, title: &str, text: &str) -> windows::core::Result<()> {
-        let mut data = self.data()?;
+        let mut data = self.data();
         data.uFlags = NIF_INFO;
         data.dwInfoFlags = NIIF_ERROR;
         copy_wide(&mut data.szInfoTitle, title);
@@ -119,8 +138,9 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
-        if let Ok(data) = self.data() {
-            let _ = notify(NIM_DELETE, &data);
+        let _ = notify(NIM_DELETE, &self.data());
+        unsafe {
+            let _ = DestroyIcon(self.icon);
         }
     }
 }
@@ -136,6 +156,12 @@ fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> windows::core
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_icon_is_embedded_in_the_exe() {
+        let icon = load_app_icon().unwrap();
+        unsafe { DestroyIcon(icon).unwrap() };
+    }
 
     #[test]
     fn menu_ids_round_trip() {
