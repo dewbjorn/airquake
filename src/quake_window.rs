@@ -1,0 +1,273 @@
+use std::ffi::c_void;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
+
+use thiserror::Error;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Shell::ITaskbarList;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow, IsZoomed,
+    SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST,
+    HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WINDOWPLACEMENT, WS_EX_TOPMOST,
+};
+
+use crate::config::AppConfig;
+use crate::geometry::{self, Insets, Rect, Slide};
+use crate::win;
+
+#[derive(Debug, Error)]
+pub enum QuakeError {
+    #[error("{0}")]
+    Win(#[from] windows::core::Error),
+    #[error("the window runs as administrator and airquake does not, so it cannot control it")]
+    Elevated,
+    #[error("Windows refused to bring the window to the front")]
+    Focus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhaseKind {
+    Hidden,
+    Shown,
+    SlidingIn,
+    SlidingOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToggleAction {
+    Show,
+    Hide,
+    Focus,
+}
+
+pub fn toggle_action(kind: PhaseKind, focused: bool) -> ToggleAction {
+    match kind {
+        PhaseKind::Hidden | PhaseKind::SlidingOut => ToggleAction::Show,
+        PhaseKind::SlidingIn => ToggleAction::Hide,
+        PhaseKind::Shown if focused => ToggleAction::Hide,
+        PhaseKind::Shown => ToggleAction::Focus,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Hidden,
+    Shown,
+    Sliding { slide: Slide, started: Instant, showing: bool },
+}
+
+struct Saved {
+    hwnd: isize,
+    placement: WINDOWPLACEMENT,
+    topmost: bool,
+}
+
+static SAVED: Mutex<Vec<Saved>> = Mutex::new(Vec::new());
+
+fn lock_saved() -> MutexGuard<'static, Vec<Saved>> {
+    // poisoned only after a panic, which is exactly when restoring matters most
+    SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub struct QuakeWindow {
+    hwnd: HWND,
+    pid: u32,
+    insets: Insets,
+    phase: Phase,
+    shown: Rect,
+    hidden_top: i32,
+    current_top: i32,
+}
+
+impl QuakeWindow {
+    pub fn adopt(hwnd: HWND) -> Result<QuakeWindow, QuakeError> {
+        let pid = win::window_pid(hwnd);
+        if !win::process_elevated(std::process::id())? && win::process_elevated(pid)? {
+            return Err(QuakeError::Elevated);
+        }
+        let mut placement = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetWindowPlacement(hwnd, &mut placement)? };
+        let topmost = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
+        unsafe {
+            if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+        }
+        let insets = win::frame_insets(hwnd)?;
+        lock_saved().push(Saved { hwnd: hwnd.0 as isize, placement, topmost });
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        Ok(QuakeWindow { hwnd, pid, insets, phase: Phase::Hidden, shown: Rect::default(), hidden_top: 0, current_top: 0 })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn is_alive(&self) -> bool {
+        unsafe { IsWindow(Some(self.hwnd)).as_bool() }
+    }
+
+    pub fn kind(&self) -> PhaseKind {
+        match self.phase {
+            Phase::Hidden => PhaseKind::Hidden,
+            Phase::Shown => PhaseKind::Shown,
+            Phase::Sliding { showing: true, .. } => PhaseKind::SlidingIn,
+            Phase::Sliding { showing: false, .. } => PhaseKind::SlidingOut,
+        }
+    }
+
+    pub fn is_focused(&self) -> bool {
+        win::window_pid(unsafe { GetForegroundWindow() }) == self.pid
+    }
+
+    pub fn focus(&self) -> Result<(), QuakeError> {
+        set_foreground(self.hwnd)
+    }
+
+    pub fn show(&mut self, cfg: &AppConfig, taskbar: &ITaskbarList) -> Result<(), QuakeError> {
+        let from = match self.phase {
+            Phase::Shown | Phase::Sliding { showing: true, .. } => return Ok(()),
+            Phase::Sliding { showing: false, .. } => self.current_top,
+            Phase::Hidden => {
+                let work = win::work_area_at_cursor()?;
+                self.shown = geometry::with_insets(geometry::shown_rect(work, cfg.width_pct, cfg.height_pct), self.insets);
+                self.hidden_top = work.top - self.shown.height;
+                self.current_top = self.hidden_top;
+                let z = if cfg.always_on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                self.place(self.hidden_top, Some(z), SWP_SHOWWINDOW | SWP_NOACTIVATE)?;
+                self.hidden_top
+            }
+        };
+        if cfg.hide_from_taskbar {
+            unsafe { taskbar.DeleteTab(self.hwnd)? };
+        }
+        self.start(from, self.shown.top, true, cfg)?;
+        set_foreground(self.hwnd)
+    }
+
+    pub fn hide(&mut self, cfg: &AppConfig) -> Result<(), QuakeError> {
+        match self.phase {
+            Phase::Hidden | Phase::Sliding { showing: false, .. } => Ok(()),
+            Phase::Shown | Phase::Sliding { showing: true, .. } => {
+                self.start(self.current_top, self.hidden_top, false, cfg)
+            }
+        }
+    }
+
+    fn start(&mut self, from: i32, to: i32, showing: bool, cfg: &AppConfig) -> Result<(), QuakeError> {
+        let full_distance = self.shown.top - self.hidden_top;
+        let slide = geometry::slide_between(from, to, full_distance, cfg.animation_ms);
+        self.phase = Phase::Sliding { slide, started: Instant::now(), showing };
+        self.step(Instant::now()).map(|_| ())
+    }
+
+    pub fn step(&mut self, now: Instant) -> Result<bool, QuakeError> {
+        let Phase::Sliding { slide, started, showing } = self.phase else {
+            return Ok(false);
+        };
+        let elapsed = now.saturating_duration_since(started).as_millis().min(u128::from(u32::MAX)) as u32;
+        let top = slide.top_at(elapsed);
+        if let Err(e) = self.place(top, None, SWP_NOACTIVATE | SWP_NOZORDER) {
+            self.phase = Phase::Hidden;
+            return Err(e);
+        }
+        self.current_top = top;
+        if !slide.finished(elapsed) {
+            return Ok(true);
+        }
+        if showing {
+            self.phase = Phase::Shown;
+            // re-apply: crossing into a monitor with another DPI can make the app resize itself
+            self.place(self.shown.top, None, SWP_NOACTIVATE | SWP_NOZORDER)?;
+        } else {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.phase = Phase::Hidden;
+        }
+        Ok(false)
+    }
+
+    fn place(&self, top: i32, insert_after: Option<HWND>, flags: SET_WINDOW_POS_FLAGS) -> Result<(), QuakeError> {
+        let r = self.shown;
+        unsafe { SetWindowPos(self.hwnd, insert_after, r.left, top, r.width, r.height, flags)? };
+        Ok(())
+    }
+
+    pub fn release(self) -> Result<(), QuakeError> {
+        let key = self.hwnd.0 as isize;
+        let saved = {
+            let mut list = lock_saved();
+            list.iter().position(|s| s.hwnd == key).map(|i| list.remove(i))
+        };
+        match saved {
+            Some(saved) => Ok(restore(&saved)?),
+            None => Ok(()),
+        }
+    }
+}
+
+fn set_foreground(hwnd: HWND) -> Result<(), QuakeError> {
+    if unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+        Ok(())
+    } else {
+        Err(QuakeError::Focus)
+    }
+}
+
+fn restore(saved: &Saved) -> windows::core::Result<()> {
+    let hwnd = HWND(saved.hwnd as *mut c_void);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return Ok(());
+        }
+        // hide first so the re-show adds back the taskbar button removed by DeleteTab
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let placement_result = SetWindowPlacement(hwnd, &saved.placement);
+        let z = if saved.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let zorder_result = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        placement_result?;
+        zorder_result?;
+    }
+    Ok(())
+}
+
+pub fn restore_all() -> Vec<windows::core::Error> {
+    let saved: Vec<Saved> = lock_saved().drain(..).collect();
+    saved.iter().filter_map(|s| restore(s).err()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_action_hidden_shows() {
+        assert_eq!(toggle_action(PhaseKind::Hidden, false), ToggleAction::Show);
+        assert_eq!(toggle_action(PhaseKind::Hidden, true), ToggleAction::Show);
+    }
+
+    #[test]
+    fn toggle_action_shown_and_focused_hides() {
+        assert_eq!(toggle_action(PhaseKind::Shown, true), ToggleAction::Hide);
+    }
+
+    #[test]
+    fn toggle_action_shown_unfocused_focuses() {
+        assert_eq!(toggle_action(PhaseKind::Shown, false), ToggleAction::Focus);
+    }
+
+    #[test]
+    fn toggle_action_mid_slide_reverses() {
+        assert_eq!(toggle_action(PhaseKind::SlidingIn, false), ToggleAction::Hide);
+        assert_eq!(toggle_action(PhaseKind::SlidingIn, true), ToggleAction::Hide);
+        assert_eq!(toggle_action(PhaseKind::SlidingOut, false), ToggleAction::Show);
+        assert_eq!(toggle_action(PhaseKind::SlidingOut, true), ToggleAction::Show);
+    }
+}
