@@ -3,13 +3,14 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use thiserror::Error;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{SetLastError, HWND, WIN32_ERROR};
 use windows::Win32::UI::Shell::ITaskbarList;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow, IsZoomed,
-    SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST,
-    HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WINDOWPLACEMENT, WS_EX_TOPMOST,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WINDOWPLACEMENT,
+    WS_CAPTION, WS_EX_TOPMOST, WS_THICKFRAME,
 };
 
 use crate::config::AppConfig;
@@ -61,6 +62,7 @@ struct Saved {
     hwnd: isize,
     placement: WINDOWPLACEMENT,
     topmost: bool,
+    style: isize,
 }
 
 static SAVED: Mutex<Vec<Saved>> = Mutex::new(Vec::new());
@@ -78,6 +80,7 @@ fn take_saved(key: isize) -> Option<Saved> {
 pub struct QuakeWindow {
     hwnd: HWND,
     pid: u32,
+    style: isize,
     insets: Insets,
     phase: Phase,
     shown: Rect,
@@ -97,8 +100,9 @@ impl QuakeWindow {
         };
         unsafe { GetWindowPlacement(hwnd, &mut placement)? };
         let topmost = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
         let key = hwnd.0 as isize;
-        lock_saved().push(Saved { hwnd: key, placement, topmost });
+        lock_saved().push(Saved { hwnd: key, placement, topmost, style });
         unsafe {
             if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -118,7 +122,7 @@ impl QuakeWindow {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
-        Ok(QuakeWindow { hwnd, pid, insets, phase: Phase::Hidden, shown: Rect::default(), hidden_top: 0, current_top: 0 })
+        Ok(QuakeWindow { hwnd, pid, style, insets, phase: Phase::Hidden, shown: Rect::default(), hidden_top: 0, current_top: 0 })
     }
 
     pub fn pid(&self) -> u32 {
@@ -152,11 +156,14 @@ impl QuakeWindow {
             Phase::Sliding { showing: false, .. } => self.current_top,
             Phase::Hidden => {
                 let work = win::work_area_at_cursor()?;
-                self.shown = geometry::with_insets(geometry::shown_rect(work, cfg.width_pct, cfg.height_pct), self.insets);
+                let current = unsafe { GetWindowLongPtrW(self.hwnd, GWL_STYLE) };
+                set_style(self.hwnd, chrome_style(current, self.style, cfg.hide_title_bar))?;
+                let insets = shown_insets(self.insets, cfg.hide_title_bar);
+                self.shown = geometry::with_insets(geometry::shown_rect(work, cfg.width_pct, cfg.height_pct), insets);
                 self.hidden_top = work.top - self.shown.height;
                 self.current_top = self.hidden_top;
                 let z = if cfg.always_on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
-                self.place(self.hidden_top, Some(z), SWP_SHOWWINDOW | SWP_NOACTIVATE)?;
+                self.place(self.hidden_top, Some(z), SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
                 self.hidden_top
             }
         };
@@ -240,11 +247,45 @@ fn restore(saved: &Saved) -> windows::core::Result<()> {
         }
         // hide first so the re-show adds back the taskbar button removed by DeleteTab
         let _ = ShowWindow(hwnd, SW_HIDE);
+        let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let style_result = set_style(hwnd, chrome_style(current, saved.style, false));
         let placement_result = SetWindowPlacement(hwnd, &saved.placement);
         let z = if saved.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        let zorder_result = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        let zorder_result = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, flags);
+        style_result?;
         placement_result?;
         zorder_result?;
+    }
+    Ok(())
+}
+
+// only the chrome bits move; the rest (WS_VISIBLE, WS_MAXIMIZE, ...) must stay as the window has them now
+fn chrome_style(current: isize, original: isize, hide_title_bar: bool) -> isize {
+    let chrome = (WS_CAPTION | WS_THICKFRAME).0 as isize;
+    let wanted = if hide_title_bar { 0 } else { original & chrome };
+    (current & !chrome) | wanted
+}
+
+// the measured insets are invisible resize borders, which go away with WS_THICKFRAME
+fn shown_insets(measured: Insets, hide_title_bar: bool) -> Insets {
+    if hide_title_bar {
+        Insets::default()
+    } else {
+        measured
+    }
+}
+
+fn set_style(hwnd: HWND, style: isize) -> windows::core::Result<()> {
+    // SetWindowLongPtrW returns 0 both on failure and when the previous style was 0
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+        if SetWindowLongPtrW(hwnd, GWL_STYLE, style) == 0 {
+            let e = windows::core::Error::from_thread();
+            if e.code().is_err() {
+                return Err(e);
+            }
+        }
     }
     Ok(())
 }
@@ -257,6 +298,7 @@ pub fn restore_all() -> Vec<windows::core::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{WS_CLIPCHILDREN, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
 
     #[test]
     fn toggle_action_hidden_shows() {
@@ -280,5 +322,35 @@ mod tests {
         assert_eq!(toggle_action(PhaseKind::SlidingIn, true), ToggleAction::Hide);
         assert_eq!(toggle_action(PhaseKind::SlidingOut, false), ToggleAction::Show);
         assert_eq!(toggle_action(PhaseKind::SlidingOut, true), ToggleAction::Show);
+    }
+
+    #[test]
+    fn chrome_style_strips_title_bar_and_resize_border_only() {
+        let current = (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN).0 as isize;
+        let stripped = chrome_style(current, current, true);
+        assert_eq!(stripped & (WS_CAPTION | WS_THICKFRAME).0 as isize, 0);
+        assert_eq!(stripped & WS_CLIPCHILDREN.0 as isize, WS_CLIPCHILDREN.0 as isize);
+    }
+
+    #[test]
+    fn chrome_style_restores_original_chrome_bits() {
+        let original = WS_OVERLAPPEDWINDOW.0 as isize;
+        let stripped = original & !((WS_CAPTION | WS_THICKFRAME).0 as isize);
+        assert_eq!(chrome_style(stripped, original, false), original);
+    }
+
+    #[test]
+    fn chrome_style_leaves_visibility_and_size_state_alone() {
+        let original = (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE).0 as isize;
+        let hidden_now = WS_OVERLAPPEDWINDOW.0 as isize;
+        assert_eq!(chrome_style(hidden_now, original, false), hidden_now);
+        assert_eq!(chrome_style(hidden_now, original, true) & (WS_VISIBLE | WS_MAXIMIZE).0 as isize, 0);
+    }
+
+    #[test]
+    fn frameless_window_has_no_insets() {
+        let measured = Insets { left: 7, top: 0, right: 7, bottom: 7 };
+        assert_eq!(shown_insets(measured, true), Insets::default());
+        assert_eq!(shown_insets(measured, false), measured);
     }
 }

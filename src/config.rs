@@ -31,6 +31,8 @@ pub struct AppConfig {
     pub always_on_top: bool,
     #[serde(default = "yes")]
     pub hide_from_taskbar: bool,
+    #[serde(default)]
+    pub hide_title_bar: bool,
 }
 
 impl AppConfig {
@@ -46,6 +48,7 @@ impl AppConfig {
             hide_on_focus_loss: true,
             always_on_top: true,
             hide_from_taskbar: true,
+            hide_title_bar: false,
         }
     }
 }
@@ -199,6 +202,7 @@ mod tests {
             hide_on_focus_loss: true,
             always_on_top: true,
             hide_from_taskbar: true,
+            hide_title_bar: false,
         }
     }
 
@@ -219,6 +223,12 @@ mod tests {
         let app = &parse(MINIMAL).unwrap().apps[0];
         assert!(app.hide_on_focus_loss && app.always_on_top && app.hide_from_taskbar);
         assert_eq!(app.args, "");
+    }
+
+    #[test]
+    fn parse_defaults_hide_title_bar_to_false() {
+        assert!(!parse(MINIMAL).unwrap().apps[0].hide_title_bar);
+        assert!(!AppConfig::template().hide_title_bar);
     }
 
     #[test]

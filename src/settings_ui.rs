@@ -264,6 +264,10 @@ impl SettingsApp {
             ui.label("");
             ui.checkbox(&mut app.hide_from_taskbar, "Hide from taskbar");
             ui.end_row();
+
+            ui.label("");
+            ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
+            ui.end_row();
         });
         if start_capture {
             self.capturing = true;
