@@ -1,5 +1,21 @@
-use windows::core::PCWSTR;
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+use std::ffi::c_void;
+use std::path::PathBuf;
+
+use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetCursorPos, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
+    IsWindowVisible, MessageBoxW, GW_OWNER, MB_ICONERROR, MB_OK,
+};
+
+use crate::geometry::{Insets, Rect};
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -23,6 +39,119 @@ pub fn error_box(title: &str, text: &str) {
     }
 }
 
+pub fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+pub fn process_image_path(pid: u32) -> windows::core::Result<PathBuf> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        CloseHandle(process)?;
+        result?;
+        Ok(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+    }
+}
+
+pub fn process_elevated(pid: u32) -> windows::core::Result<bool> {
+    let result = unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).and_then(|process| {
+            let elevated = token_elevated(process);
+            CloseHandle(process)?;
+            elevated
+        })
+    };
+    // a non-elevated caller is denied access to an elevated process's token
+    match result {
+        Err(e) if e.code() == E_ACCESSDENIED => Ok(true),
+        other => other,
+    }
+}
+
+unsafe fn token_elevated(process: HANDLE) -> windows::core::Result<bool> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    let result = GetTokenInformation(
+        token,
+        TokenElevation,
+        Some(&mut elevation as *mut _ as *mut c_void),
+        std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+        &mut len,
+    );
+    CloseHandle(token)?;
+    result?;
+    Ok(elevation.TokenIsElevated != 0)
+}
+
+pub fn top_level_windows() -> windows::core::Result<Vec<HWND>> {
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let list = &mut *(lparam.0 as *mut Vec<HWND>);
+        list.push(hwnd);
+        TRUE
+    }
+    let mut list: Vec<HWND> = Vec::new();
+    unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut _ as isize))? };
+    Ok(list)
+}
+
+pub fn is_candidate(hwnd: HWND) -> bool {
+    unsafe {
+        let unowned = GetWindow(hwnd, GW_OWNER).map_or(true, |owner| owner.is_invalid());
+        IsWindowVisible(hwnd).as_bool() && unowned && GetWindowTextLengthW(hwnd) > 0 && !is_cloaked(hwnd)
+    }
+}
+
+fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut _ as *mut c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    result.is_ok() && cloaked != 0
+}
+
+pub fn frame_insets(hwnd: HWND) -> windows::core::Result<Insets> {
+    let mut outer = RECT::default();
+    let mut frame = RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut outer)?;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut frame as *mut _ as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )?;
+    }
+    Ok(Insets {
+        left: frame.left - outer.left,
+        top: frame.top - outer.top,
+        right: outer.right - frame.right,
+        bottom: outer.bottom - frame.bottom,
+    })
+}
+
+pub fn work_area_at_cursor() -> windows::core::Result<Rect> {
+    let mut point = POINT::default();
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        GetCursorPos(&mut point)?;
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).ok()?;
+    }
+    let r = info.rcWork;
+    Ok(Rect { left: r.left, top: r.top, width: r.right - r.left, height: r.bottom - r.top })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,5 +173,28 @@ mod tests {
         let mut buf = [0xFFFFu16; 4];
         copy_wide(&mut buf, "a");
         assert_eq!(&buf[..2], &[97, 0]);
+    }
+
+    #[test]
+    fn own_image_path_matches_current_exe() {
+        let image = process_image_path(std::process::id()).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(image.file_name(), exe.file_name());
+    }
+
+    #[test]
+    fn elevation_check_works_on_own_process() {
+        assert!(process_elevated(std::process::id()).is_ok());
+    }
+
+    #[test]
+    fn desktop_has_top_level_windows() {
+        assert!(!top_level_windows().unwrap().is_empty());
+    }
+
+    #[test]
+    fn work_area_is_positive() {
+        let work = work_area_at_cursor().unwrap();
+        assert!(work.width > 0 && work.height > 0);
     }
 }

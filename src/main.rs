@@ -5,5 +5,6 @@ mod config;
 mod geometry;
 mod hotkey;
 mod win;
+mod window_finder;
 
 fn main() {}
