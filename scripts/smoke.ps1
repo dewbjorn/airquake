@@ -16,6 +16,11 @@ public static class W {
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, uint flags);
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT rect, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern int GetWindowRgn(IntPtr hwnd, IntPtr region);
+    [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+    [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr o);
 }
 '@
 
@@ -37,6 +42,19 @@ $config = Join-Path $dir 'config.json'
 $script:failures = @()
 function Check([string]$name, [bool]$ok) {
     if ($ok) { Write-Host "PASS $name" } else { Write-Host "FAIL $name"; $script:failures += $name }
+}
+function Has-Region([IntPtr]$hwnd) {
+    $rgn = [W]::CreateRectRgn(0, 0, 0, 0)
+    $kind = [W]::GetWindowRgn($hwnd, $rgn)
+    [void][W]::DeleteObject($rgn)
+    $kind -ne 0
+}
+function Write-Config([string]$edge, [string]$monitor = '"mouse"') {
+    @"
+{ "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
+  "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150,
+  "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor } ] }
+"@ | Set-Content -Path $config -Encoding UTF8
 }
 function Press-Hotkey {
     foreach ($vk in 0x11, 0x12, 0x79) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
@@ -89,6 +107,45 @@ try {
     Press-Hotkey
     Start-Sleep -Milliseconds 800
     Check 'visible after third press' ([W]::IsWindowVisible($hwnd))
+
+    # PowerShell passes $null to a string parameter as "", which would match only untitled windows
+    $main = [W]::FindWindowW('airquake.main', [NullString]::Value)
+    foreach ($edge in 'bottom', 'left', 'right') {
+        for ($i = 0; $i -lt 2 -and [W]::IsWindowVisible($hwnd); $i++) { Press-Hotkey; Start-Sleep -Milliseconds 800 }
+        Check "hidden before $edge" (-not [W]::IsWindowVisible($hwnd))
+        Write-Config $edge
+        Check "reload posted for $edge" ([W]::PostMessageW($main, 0x8001, [IntPtr]::Zero, [IntPtr]::Zero))
+        Start-Sleep -Milliseconds 500
+        Press-Hotkey
+        Start-Sleep -Milliseconds 800
+        [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+        $midTop = $work.Top + [Math]::Floor(($wh - $wantH) / 2)
+        $ok = switch ($edge) {
+            'bottom' { [Math]::Abs($r.Bottom - $work.Bottom) -le 2 -and [Math]::Abs($r.Left - $wantL) -le 2 }
+            'left'   { [Math]::Abs($r.Left - $work.Left) -le 2 -and [Math]::Abs($r.Top - $midTop) -le 2 }
+            'right'  { [Math]::Abs($r.Right - $work.Right) -le 2 -and [Math]::Abs($r.Top - $midTop) -le 2 }
+        }
+        Check "$edge placement (got $($r.Left),$($r.Top),$($r.Right),$($r.Bottom))" $ok
+        Check "$edge leaves no clip region after the slide" (-not (Has-Region $hwnd))
+    }
+
+    Add-Type -AssemblyName System.Windows.Forms
+    $other = [System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Bounds.Contains($pt.X, $pt.Y) } | Select-Object -First 1
+    if ($other) {
+        $number = [int]($other.DeviceName -replace '^\\\\\.\\DISPLAY', '')
+        for ($i = 0; $i -lt 2 -and [W]::IsWindowVisible($hwnd); $i++) { Press-Hotkey; Start-Sleep -Milliseconds 800 }
+        Write-Config 'top' "$number"
+        [void][W]::PostMessageW($main, 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 500
+        Press-Hotkey
+        Start-Sleep -Milliseconds 800
+        [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+        $wa = $other.WorkingArea
+        $inside = $r.Top -eq $wa.Top -and $r.Left -ge $wa.Left -and $r.Right -le $wa.Right
+        Check "shown on monitor $number, not the mouse's (got $($r.Left),$($r.Top), work area $($wa.Left),$($wa.Top),$($wa.Right),$($wa.Bottom))" $inside
+    } else {
+        Write-Host 'SKIP specific monitor: only one monitor connected'
+    }
 }
 finally {
     Stop-Process -Id $aq.Id -ErrorAction SilentlyContinue
