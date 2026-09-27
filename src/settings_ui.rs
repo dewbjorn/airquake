@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use crate::autostart;
 use crate::config::{self, AppConfig, Config, ConfigError, FieldError};
-use crate::hotkey::{self, Hotkey, Modifiers};
+use crate::hotkey::Hotkey;
 use crate::ipc::{self, IpcError};
 
 #[derive(Debug, Error)]
@@ -18,57 +18,6 @@ pub enum SettingsError {
     Io(#[from] std::io::Error),
     #[error("settings window failed: {0}")]
     Gui(#[from] eframe::Error),
-}
-
-pub fn egui_key_name(key: egui::Key) -> Option<String> {
-    use egui::Key::*;
-    let special = match key {
-        Backtick => "Backquote",
-        Space => "Space",
-        Tab => "Tab",
-        Enter => "Enter",
-        Escape => "Escape",
-        Minus => "Minus",
-        Equals => "Equals",
-        Comma => "Comma",
-        Period => "Period",
-        Slash => "Slash",
-        Semicolon => "Semicolon",
-        Quote => "Quote",
-        OpenBracket => "LeftBracket",
-        CloseBracket => "RightBracket",
-        Backslash => "Backslash",
-        Insert => "Insert",
-        Delete => "Delete",
-        Home => "Home",
-        End => "End",
-        PageUp => "PageUp",
-        PageDown => "PageDown",
-        ArrowUp => "Up",
-        ArrowDown => "Down",
-        ArrowLeft => "Left",
-        ArrowRight => "Right",
-        _ => "",
-    };
-    let name = if special.is_empty() { key.name().to_string() } else { special.to_string() };
-    hotkey::key_from_name(&name).map(|_| name)
-}
-
-fn recorded_hotkey(ctrl: bool, alt: bool, shift: bool, key_name: &str) -> Option<String> {
-    let vk = hotkey::key_from_name(key_name)?;
-    Some(Hotkey { mods: Modifiers { ctrl, alt, shift, win: false }, vk }.to_string())
-}
-
-fn capture_label(ctrl: bool, alt: bool, shift: bool) -> String {
-    let held: Vec<&str> = [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")]
-        .into_iter()
-        .filter_map(|(down, name)| down.then_some(name))
-        .collect();
-    if held.is_empty() {
-        "Press keys... (Esc cancels)".to_string()
-    } else {
-        format!("{}+... (Esc cancels)", held.join("+"))
-    }
 }
 
 pub fn run() -> Result<(), SettingsError> {
@@ -88,7 +37,6 @@ pub fn run() -> Result<(), SettingsError> {
         config,
         selected: None,
         errors,
-        capturing: false,
         status: Status::None,
         exe,
         autostart_value,
@@ -108,7 +56,6 @@ struct SettingsApp {
     config: Config,
     selected: Option<usize>,
     errors: Vec<FieldError>,
-    capturing: bool,
     status: Status,
     exe: PathBuf,
     autostart_value: Option<String>,
@@ -116,10 +63,6 @@ struct SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.capturing {
-            let ctx = ui.ctx().clone();
-            self.capture_hotkey(&ctx);
-        }
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
         egui::Panel::left("apps").resizable(false).default_size(200.0).show(ui, |ui| self.app_list(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.selected {
@@ -132,36 +75,12 @@ impl eframe::App for SettingsApp {
 }
 
 impl SettingsApp {
-    fn capture_hotkey(&mut self, ctx: &egui::Context) {
-        let Some(index) = self.selected else {
-            self.capturing = false;
-            return;
-        };
-        let pressed = ctx.input(|input| {
-            input.events.iter().find_map(|event| match event {
-                egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
-                _ => None,
-            })
-        });
-        let Some((key, mods)) = pressed else { return };
-        self.capturing = false;
-        if key == egui::Key::Escape && !mods.any() {
-            return;
-        }
-        let recorded = egui_key_name(key).and_then(|name| recorded_hotkey(mods.ctrl, mods.alt, mods.shift, &name));
-        match recorded {
-            Some(text) => self.config.apps[index].hotkey = text,
-            None => self.status = Status::Error(format!("{key:?} cannot be used in a hotkey")),
-        }
-    }
-
     fn app_list(&mut self, ui: &mut egui::Ui) {
         for (index, app) in self.config.apps.iter().enumerate() {
             let flagged = self.errors.iter().any(|e| e.app_index == index);
             let label = if flagged { format!("{} (!)", app.name) } else { app.name.clone() };
             if ui.selectable_label(self.selected == Some(index), label).clicked() {
                 self.selected = Some(index);
-                self.capturing = false;
             }
         }
         ui.separator();
@@ -181,8 +100,6 @@ impl SettingsApp {
 
     fn app_form(&mut self, ui: &mut egui::Ui, index: usize) {
         let errors = self.errors.clone();
-        let capturing = self.capturing;
-        let mut start_capture = false;
         let app = &mut self.config.apps[index];
         egui::Grid::new("form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Name");
@@ -215,19 +132,8 @@ impl SettingsApp {
 
             ui.label("Hotkey");
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut app.hotkey);
-                    let label = if capturing {
-                        let held = ui.input(|input| input.modifiers);
-                        capture_label(held.ctrl, held.alt, held.shift)
-                    } else {
-                        "Record".to_string()
-                    };
-                    if ui.button(label).clicked() {
-                        start_capture = true;
-                    }
-                });
-                ui.small("For Win key combos, type them, e.g. Win+Backquote");
+                ui.text_edit_singleline(&mut app.hotkey);
+                ui.small("Type it, e.g. Ctrl+Alt+Backquote or Win+`");
                 field_error(ui, &errors, index, "hotkey");
             });
             ui.end_row();
@@ -269,9 +175,6 @@ impl SettingsApp {
             ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
             ui.end_row();
         });
-        if start_capture {
-            self.capturing = true;
-        }
     }
 
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
@@ -348,37 +251,6 @@ fn field_error(ui: &mut egui::Ui, errors: &[FieldError], index: usize, field: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::Key;
-
-    #[test]
-    fn letters_digits_and_function_keys() {
-        assert_eq!(egui_key_name(Key::A).as_deref(), Some("A"));
-        assert_eq!(egui_key_name(Key::Num5).as_deref(), Some("5"));
-        assert_eq!(egui_key_name(Key::F12).as_deref(), Some("F12"));
-    }
-
-    #[test]
-    fn named_keys_map_to_config_names() {
-        assert_eq!(egui_key_name(Key::Backtick).as_deref(), Some("Backquote"));
-        assert_eq!(egui_key_name(Key::ArrowUp).as_deref(), Some("Up"));
-        assert_eq!(egui_key_name(Key::OpenBracket).as_deref(), Some("LeftBracket"));
-        assert_eq!(egui_key_name(Key::PageDown).as_deref(), Some("PageDown"));
-    }
-
-    #[test]
-    fn every_mapped_name_is_a_valid_hotkey_key() {
-        for key in [Key::Backtick, Key::Space, Key::Minus, Key::Equals, Key::Slash, Key::Quote, Key::Delete] {
-            let name = egui_key_name(key).unwrap();
-            assert!(crate::hotkey::key_from_name(&name).is_some(), "{name}");
-        }
-    }
-
-    #[test]
-    fn capture_label_shows_held_modifiers() {
-        assert_eq!(capture_label(false, false, false), "Press keys... (Esc cancels)");
-        assert_eq!(capture_label(true, true, false), "Ctrl+Alt+... (Esc cancels)");
-        assert_eq!(capture_label(false, false, true), "Shift+... (Esc cancels)");
-    }
 
     #[test]
     fn normalize_hotkeys_rewrites_to_canonical_names() {
@@ -387,11 +259,5 @@ mod tests {
         let mut config = Config { apps: vec![app] };
         normalize_hotkeys(&mut config);
         assert_eq!(config.apps[0].hotkey, "Ctrl+Alt+Backquote");
-    }
-
-    #[test]
-    fn recorded_hotkey_string() {
-        assert_eq!(recorded_hotkey(true, true, false, "Backquote"), Some("Ctrl+Alt+Backquote".to_string()));
-        assert_eq!(recorded_hotkey(false, false, false, "Nope"), None);
     }
 }
