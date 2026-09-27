@@ -172,23 +172,52 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             0 => return Ok(()),
             _ => {}
         }
-        match msg.message {
-            WM_HOTKEY => app.on_hotkey(msg.wParam.0 as i32),
-            WM_TIMER if msg.wParam.0 == ANIM_TIMER => app.on_anim_timer(),
-            WM_TIMER if msg.wParam.0 == LAUNCH_TIMER => app.on_launch_timer(),
-            ipc::WM_APP_RELOAD => app.reload(),
-            ipc::WM_APP_FOREGROUND => app.on_foreground(HWND(msg.lParam.0 as *mut c_void)),
-            ipc::WM_APP_TRAY => app.on_tray(msg.lParam),
-            ipc::WM_APP_TASKBAR_CREATED => {
+        match route(&msg, app.hwnd) {
+            Event::Hotkey(id) => app.on_hotkey(id),
+            Event::AnimTimer => app.on_anim_timer(),
+            Event::LaunchTimer => app.on_launch_timer(),
+            Event::Reload => app.reload(),
+            Event::Foreground(hwnd) => app.on_foreground(hwnd),
+            Event::Tray(lparam) => app.on_tray(lparam),
+            Event::TaskbarCreated => {
                 if let Err(e) = app.tray.readd() {
                     win::error_box("airquake", &format!("could not re-add the tray icon: {e}"));
                 }
             }
-            _ => unsafe {
+            Event::Dispatch => unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             },
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    Hotkey(i32),
+    AnimTimer,
+    LaunchTimer,
+    Reload,
+    Foreground(HWND),
+    Tray(LPARAM),
+    TaskbarCreated,
+    Dispatch,
+}
+
+// COM, menus and other windows on this thread run their own timers, often with id 1
+fn route(msg: &MSG, main: HWND) -> Event {
+    if msg.hwnd != main {
+        return Event::Dispatch;
+    }
+    match msg.message {
+        WM_HOTKEY => Event::Hotkey(msg.wParam.0 as i32),
+        WM_TIMER if msg.wParam.0 == ANIM_TIMER => Event::AnimTimer,
+        WM_TIMER if msg.wParam.0 == LAUNCH_TIMER => Event::LaunchTimer,
+        ipc::WM_APP_RELOAD => Event::Reload,
+        ipc::WM_APP_FOREGROUND => Event::Foreground(HWND(msg.lParam.0 as *mut c_void)),
+        ipc::WM_APP_TRAY => Event::Tray(msg.lParam),
+        ipc::WM_APP_TASKBAR_CREATED => Event::TaskbarCreated,
+        _ => Event::Dispatch,
     }
 }
 
@@ -480,5 +509,43 @@ impl App {
         if !failures.is_empty() {
             win::error_box("airquake could not restore everything", &failures.join("\n"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(hwnd: HWND, message: u32, wparam: usize) -> MSG {
+        MSG { hwnd, message, wParam: WPARAM(wparam), ..Default::default() }
+    }
+
+    #[test]
+    fn own_timers_are_routed() {
+        let main = HWND(1 as *mut c_void);
+        assert_eq!(route(&msg(main, WM_TIMER, ANIM_TIMER), main), Event::AnimTimer);
+        assert_eq!(route(&msg(main, WM_TIMER, LAUNCH_TIMER), main), Event::LaunchTimer);
+    }
+
+    #[test]
+    fn other_windows_timers_with_same_id_are_dispatched() {
+        let main = HWND(1 as *mut c_void);
+        let other = HWND(2 as *mut c_void);
+        assert_eq!(route(&msg(other, WM_TIMER, ANIM_TIMER), main), Event::Dispatch);
+        assert_eq!(route(&msg(other, WM_TIMER, LAUNCH_TIMER), main), Event::Dispatch);
+    }
+
+    #[test]
+    fn app_messages_for_other_windows_are_dispatched() {
+        let main = HWND(1 as *mut c_void);
+        let other = HWND(2 as *mut c_void);
+        assert_eq!(route(&msg(other, ipc::WM_APP_RELOAD, 0), main), Event::Dispatch);
+        assert_eq!(route(&msg(main, ipc::WM_APP_RELOAD, 0), main), Event::Reload);
+    }
+
+    #[test]
+    fn hotkey_carries_its_id() {
+        let main = HWND(1 as *mut c_void);
+        assert_eq!(route(&msg(main, WM_HOTKEY, 3), main), Event::Hotkey(3));
     }
 }
