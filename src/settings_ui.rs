@@ -59,6 +59,18 @@ fn recorded_hotkey(ctrl: bool, alt: bool, shift: bool, key_name: &str) -> Option
     Some(Hotkey { mods: Modifiers { ctrl, alt, shift, win: false }, vk }.to_string())
 }
 
+fn capture_label(ctrl: bool, alt: bool, shift: bool) -> String {
+    let held: Vec<&str> = [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")]
+        .into_iter()
+        .filter_map(|(down, name)| down.then_some(name))
+        .collect();
+    if held.is_empty() {
+        "Press keys... (Esc cancels)".to_string()
+    } else {
+        format!("{}+... (Esc cancels)", held.join("+"))
+    }
+}
+
 pub fn run() -> Result<(), SettingsError> {
     let path = config::config_path()?;
     let config = config::read_or_create(&path)?;
@@ -205,7 +217,12 @@ impl SettingsApp {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut app.hotkey);
-                    let label = if capturing { "Press keys... (Esc cancels)" } else { "Record" };
+                    let label = if capturing {
+                        let held = ui.input(|input| input.modifiers);
+                        capture_label(held.ctrl, held.alt, held.shift)
+                    } else {
+                        "Record".to_string()
+                    };
                     if ui.button(label).clicked() {
                         start_capture = true;
                     }
@@ -343,6 +360,13 @@ mod tests {
             let name = egui_key_name(key).unwrap();
             assert!(crate::hotkey::key_from_name(&name).is_some(), "{name}");
         }
+    }
+
+    #[test]
+    fn capture_label_shows_held_modifiers() {
+        assert_eq!(capture_label(false, false, false), "Press keys... (Esc cancels)");
+        assert_eq!(capture_label(true, true, false), "Ctrl+Alt+... (Esc cancels)");
+        assert_eq!(capture_label(false, false, true), "Shift+... (Esc cancels)");
     }
 
     #[test]
