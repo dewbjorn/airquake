@@ -33,6 +33,42 @@ const NAMED_KEYS: &[(&str, u16)] = &[
     ("Down", 0x28),
     ("Left", 0x25),
     ("Right", 0x27),
+    ("Backspace", 0x08),
+    ("Clear", 0x0C),
+    ("Pause", 0x13),
+    ("CapsLock", 0x14),
+    ("PrintScreen", 0x2C),
+    ("Menu", 0x5D),
+    ("NumpadMultiply", 0x6A),
+    ("NumpadAdd", 0x6B),
+    ("NumpadSeparator", 0x6C),
+    ("NumpadSubtract", 0x6D),
+    ("NumpadDecimal", 0x6E),
+    ("NumpadDivide", 0x6F),
+    ("NumLock", 0x90),
+    ("ScrollLock", 0x91),
+    ("VolumeMute", 0xAD),
+    ("VolumeDown", 0xAE),
+    ("VolumeUp", 0xAF),
+    ("MediaNext", 0xB0),
+    ("MediaPrevious", 0xB1),
+    ("MediaStop", 0xB2),
+    ("MediaPlayPause", 0xB3),
+    ("IntlBackslash", 0xE2),
+];
+
+const SYMBOL_KEYS: &[(char, u16)] = &[
+    ('`', 0xC0),
+    ('-', 0xBD),
+    ('=', 0xBB),
+    (',', 0xBC),
+    ('.', 0xBE),
+    ('/', 0xBF),
+    (';', 0xBA),
+    ('\'', 0xDE),
+    ('[', 0xDB),
+    (']', 0xDD),
+    ('\\', 0xDC),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -141,17 +177,32 @@ impl fmt::Display for Hotkey {
     }
 }
 
+// mouse buttons and modifier keys have VK codes but cannot be the key of a hotkey
+pub fn is_key_vk(vk: u16) -> bool {
+    !matches!(vk, 0x00..=0x02 | 0x04..=0x06 | 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5 | 0xFF..)
+}
+
 pub fn key_from_name(name: &str) -> Option<u16> {
     let upper = name.to_ascii_uppercase();
-    if let [c] = upper.as_bytes() {
-        if c.is_ascii_uppercase() || c.is_ascii_digit() {
-            return Some(u16::from(*c));
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        if c.is_ascii_alphanumeric() {
+            return Some(u16::from(c.to_ascii_uppercase() as u8));
         }
+        return SYMBOL_KEYS.iter().find(|(s, _)| *s == c).map(|(_, vk)| *vk);
     }
     if let Some(n) = upper.strip_prefix('F').and_then(|d| d.parse::<u16>().ok()) {
         if (1..=24).contains(&n) {
             return Some(0x70 + n - 1);
         }
+    }
+    if let Some(n) = upper.strip_prefix("NUMPAD").and_then(|d| d.parse::<u16>().ok()) {
+        if n <= 9 {
+            return Some(0x60 + n);
+        }
+    }
+    if let Some(hex) = upper.strip_prefix("VK_") {
+        return u16::from_str_radix(hex, 16).ok().filter(|vk| is_key_vk(*vk));
     }
     NAMED_KEYS
         .iter()
@@ -159,12 +210,20 @@ pub fn key_from_name(name: &str) -> Option<u16> {
         .map(|(_, vk)| *vk)
 }
 
-fn key_name(vk: u16) -> Option<String> {
-    match vk {
-        0x30..=0x39 | 0x41..=0x5A => Some(char::from(vk as u8).to_string()),
-        0x70..=0x87 => Some(format!("F{}", vk - 0x6F)),
-        _ => NAMED_KEYS.iter().find(|(_, v)| *v == vk).map(|(n, _)| n.to_string()),
+pub fn key_name(vk: u16) -> Option<String> {
+    if !is_key_vk(vk) {
+        return None;
     }
+    let name = match vk {
+        0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
+        0x60..=0x69 => format!("Numpad{}", vk - 0x60),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        _ => match NAMED_KEYS.iter().find(|(_, v)| *v == vk) {
+            Some((n, _)) => n.to_string(),
+            None => format!("VK_{vk:02X}"),
+        },
+    };
+    Some(name)
 }
 
 pub fn register(hwnd: Option<HWND>, id: i32, hotkey: Hotkey) -> windows::core::Result<()> {
@@ -184,6 +243,57 @@ mod tests {
         names.extend((1..=24).map(|n| format!("F{n}")));
         names.extend(NAMED_KEYS.iter().map(|(name, _)| name.to_string()));
         names
+    }
+
+    #[test]
+    fn symbol_characters_are_key_names() {
+        let pairs = [
+            ("`", 0xC0), ("-", 0xBD), ("=", 0xBB), (",", 0xBC), (".", 0xBE), ("/", 0xBF),
+            (";", 0xBA), ("'", 0xDE), ("[", 0xDB), ("]", 0xDD), ("\\", 0xDC),
+        ];
+        for (text, vk) in pairs {
+            assert_eq!(key_from_name(text), Some(vk), "{text}");
+        }
+        assert_eq!(Hotkey::parse("Ctrl+`").unwrap().to_string(), "Ctrl+Backquote");
+    }
+
+    #[test]
+    fn extra_named_keys() {
+        assert_eq!(key_from_name("Backspace"), Some(0x08));
+        assert_eq!(key_from_name("Pause"), Some(0x13));
+        assert_eq!(key_from_name("PrintScreen"), Some(0x2C));
+        assert_eq!(key_from_name("Numpad0"), Some(0x60));
+        assert_eq!(key_from_name("Numpad9"), Some(0x69));
+        assert_eq!(key_from_name("NumpadAdd"), Some(0x6B));
+        assert_eq!(key_from_name("MediaPlayPause"), Some(0xB3));
+        assert_eq!(key_name(0x65).as_deref(), Some("Numpad5"));
+    }
+
+    #[test]
+    fn unnamed_keys_use_vk_hex_fallback() {
+        assert_eq!(key_name(0xE7).as_deref(), Some("VK_E7"));
+        assert_eq!(key_from_name("VK_E7"), Some(0xE7));
+        assert_eq!(key_from_name("vk_c0"), Some(0xC0));
+        assert_eq!(key_from_name("VK_ZZ"), None);
+    }
+
+    #[test]
+    fn modifiers_and_mouse_buttons_are_not_keys() {
+        for vk in [0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA5] {
+            assert_eq!(key_name(vk), None, "{vk:#x}");
+            assert_eq!(key_from_name(&format!("VK_{vk:02X}")), None, "{vk:#x}");
+        }
+    }
+
+    #[test]
+    fn every_keyboard_vk_has_a_name_that_round_trips() {
+        for vk in 0x01..=0xFEu16 {
+            if let Some(name) = key_name(vk) {
+                assert_eq!(key_from_name(&name), Some(vk), "{name}");
+            } else {
+                assert!(!is_key_vk(vk), "{vk:#x} has no name");
+            }
+        }
     }
 
     #[test]
