@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use thiserror::Error;
 use windows::Win32::Foundation::{SetLastError, HWND, WIN32_ERROR};
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::UI::Shell::ITaskbarList;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow, IsZoomed,
@@ -14,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::AppConfig;
-use crate::geometry::{self, Insets, Rect, Slide};
+use crate::geometry::{self, Edge, Insets, Rect, Screen, Slide};
 use crate::win;
 
 #[derive(Debug, Error)]
@@ -83,9 +84,12 @@ pub struct QuakeWindow {
     style: isize,
     insets: Insets,
     phase: Phase,
+    edge: Edge,
+    monitor: Rect,
     shown: Rect,
-    hidden_top: i32,
-    current_top: i32,
+    hidden: Rect,
+    current: i32,
+    clipped: bool,
 }
 
 impl QuakeWindow {
@@ -122,7 +126,14 @@ impl QuakeWindow {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
-        Ok(QuakeWindow { hwnd, pid, style, insets, phase: Phase::Hidden, shown: Rect::default(), hidden_top: 0, current_top: 0 })
+        Ok(QuakeWindow { hwnd, pid, style, insets, phase: Phase::Hidden,
+            edge: Edge::Top,
+            monitor: Rect::default(),
+            shown: Rect::default(),
+            hidden: Rect::default(),
+            current: 0,
+            clipped: false,
+        })
     }
 
     pub fn hwnd(&self) -> HWND {
@@ -154,27 +165,31 @@ impl QuakeWindow {
         set_foreground(self.hwnd)
     }
 
-    pub fn show(&mut self, cfg: &AppConfig, taskbar: &ITaskbarList) -> Result<(), QuakeError> {
+    pub fn show(&mut self, cfg: &AppConfig, taskbar: &ITaskbarList, screen: Screen) -> Result<(), QuakeError> {
         let from = match self.phase {
             Phase::Shown | Phase::Sliding { showing: true, .. } => return Ok(()),
-            Phase::Sliding { showing: false, .. } => self.current_top,
+            Phase::Sliding { showing: false, .. } => self.current,
             Phase::Hidden => {
-                let work = win::work_area_at_cursor()?;
                 let current = unsafe { GetWindowLongPtrW(self.hwnd, GWL_STYLE) };
                 set_style(self.hwnd, chrome_style(current, self.style, cfg.hide_title_bar))?;
                 let insets = shown_insets(self.insets, cfg.hide_title_bar);
-                self.shown = geometry::with_insets(geometry::shown_rect(work, cfg.width_pct, cfg.height_pct), insets);
-                self.hidden_top = work.top - self.shown.height;
-                self.current_top = self.hidden_top;
+                let visible = geometry::shown_rect(screen.work, cfg.width_pct, cfg.height_pct, cfg.slide_from);
+                self.edge = cfg.slide_from;
+                self.monitor = screen.monitor;
+                self.shown = geometry::with_insets(visible, insets);
+                self.hidden = geometry::hidden_rect(self.shown, screen.monitor, self.edge);
+                self.current = geometry::axis_pos(self.hidden, self.edge);
+                // clip before showing, or the first frame could land on a neighbouring monitor
+                self.clip(self.current)?;
                 let z = if cfg.always_on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
-                self.place(self.hidden_top, Some(z), SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
-                self.hidden_top
+                self.place(self.current, Some(z), SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
+                self.current
             }
         };
         if cfg.hide_from_taskbar {
             unsafe { taskbar.DeleteTab(self.hwnd)? };
         }
-        self.start(from, self.shown.top, true, cfg)?;
+        self.start(from, geometry::axis_pos(self.shown, self.edge), true, cfg)?;
         set_foreground(self.hwnd)
     }
 
@@ -182,13 +197,13 @@ impl QuakeWindow {
         match self.phase {
             Phase::Hidden | Phase::Sliding { showing: false, .. } => Ok(()),
             Phase::Shown | Phase::Sliding { showing: true, .. } => {
-                self.start(self.current_top, self.hidden_top, false, cfg)
+                self.start(self.current, geometry::axis_pos(self.hidden, self.edge), false, cfg)
             }
         }
     }
 
     fn start(&mut self, from: i32, to: i32, showing: bool, cfg: &AppConfig) -> Result<(), QuakeError> {
-        let full_distance = self.shown.top - self.hidden_top;
+        let full_distance = (geometry::axis_pos(self.shown, self.edge) - geometry::axis_pos(self.hidden, self.edge)).abs();
         let slide = geometry::slide_between(from, to, full_distance, cfg.animation_ms);
         self.phase = Phase::Sliding { slide, started: Instant::now(), showing };
         self.step(Instant::now()).map(|_| ())
@@ -199,19 +214,21 @@ impl QuakeWindow {
             return Ok(false);
         };
         let elapsed = now.saturating_duration_since(started).as_millis().min(u128::from(u32::MAX)) as u32;
-        let top = slide.top_at(elapsed);
-        if let Err(e) = self.place(top, None, SWP_NOACTIVATE | SWP_NOZORDER) {
+        let pos = slide.at(elapsed);
+        if let Err(e) = self.slide_to(pos, showing) {
             self.phase = Phase::Hidden;
             return Err(e);
         }
-        self.current_top = top;
+        self.current = pos;
         if !slide.finished(elapsed) {
             return Ok(true);
         }
         if showing {
             self.phase = Phase::Shown;
             // re-apply: crossing into a monitor with another DPI can make the app resize itself
-            self.place(self.shown.top, None, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            self.place(pos, None, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            // at rest only the invisible resize border can stick out, so clipping would only cost the shadow
+            self.unclip()?;
         } else {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -221,9 +238,41 @@ impl QuakeWindow {
         Ok(false)
     }
 
-    fn place(&self, top: i32, insert_after: Option<HWND>, flags: SET_WINDOW_POS_FLAGS) -> Result<(), QuakeError> {
-        let r = self.shown;
-        unsafe { SetWindowPos(self.hwnd, insert_after, r.left, top, r.width, r.height, flags)? };
+    // the clip must never be larger than the new position allows: grow it after moving in,
+    // shrink it before moving out
+    fn slide_to(&mut self, pos: i32, showing: bool) -> Result<(), QuakeError> {
+        if showing {
+            self.place(pos, None, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            self.clip(pos)
+        } else {
+            self.clip(pos)?;
+            self.place(pos, None, SWP_NOACTIVATE | SWP_NOZORDER)
+        }
+    }
+
+    fn place(&self, pos: i32, insert_after: Option<HWND>, flags: SET_WINDOW_POS_FLAGS) -> Result<(), QuakeError> {
+        let r = geometry::with_axis_pos(self.shown, self.edge, pos);
+        unsafe { SetWindowPos(self.hwnd, insert_after, r.left, r.top, r.width, r.height, flags)? };
+        Ok(())
+    }
+
+    fn unclip(&mut self) -> Result<(), QuakeError> {
+        if self.clipped {
+            set_region(self.hwnd, None)?;
+            self.clipped = false;
+        }
+        Ok(())
+    }
+
+    fn clip(&mut self, pos: i32) -> Result<(), QuakeError> {
+        let window = geometry::with_axis_pos(self.shown, self.edge, pos);
+        match geometry::clip_to(window, self.monitor) {
+            Some(r) => {
+                set_region(self.hwnd, Some(r))?;
+                self.clipped = true;
+            }
+            None => self.unclip()?,
+        }
         Ok(())
     }
 
@@ -246,6 +295,30 @@ pub fn return_focus(target: HWND) -> Result<(), QuakeError> {
     set_foreground(target)
 }
 
+fn set_region(hwnd: HWND, clip: Option<Rect>) -> windows::core::Result<()> {
+    unsafe {
+        let region = match clip {
+            Some(r) => {
+                let region = CreateRectRgn(r.left, r.top, r.left + r.width, r.top + r.height);
+                if region.is_invalid() {
+                    return Err(windows::core::Error::from_thread());
+                }
+                Some(region)
+            }
+            None => None,
+        };
+        // on success the window owns the region; on failure it is still ours to delete
+        if SetWindowRgn(hwnd, region, true) == 0 {
+            let e = windows::core::Error::from_thread();
+            if let Some(region) = region {
+                let _ = DeleteObject(region.into());
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 fn set_foreground(hwnd: HWND) -> Result<(), QuakeError> {
     if unsafe { SetForegroundWindow(hwnd) }.as_bool() {
         Ok(())
@@ -263,6 +336,7 @@ fn restore(saved: &Saved) -> windows::core::Result<()> {
         // hide first so the re-show adds back the taskbar button removed by DeleteTab
         let _ = ShowWindow(hwnd, SW_HIDE);
         let transitions_result = win::set_transitions(hwnd, true);
+        let region_result = set_region(hwnd, None);
         let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let style_result = set_style(hwnd, chrome_style(current, saved.style, false));
         let placement_result = SetWindowPlacement(hwnd, &saved.placement);
@@ -270,6 +344,7 @@ fn restore(saved: &Saved) -> windows::core::Result<()> {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
         let zorder_result = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, flags);
         transitions_result?;
+        region_result?;
         style_result?;
         placement_result?;
         zorder_result?;

@@ -8,10 +8,48 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use crate::geometry::Edge;
 use crate::hotkey::Hotkey;
 
 fn yes() -> bool {
     true
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawMonitor", into = "RawMonitor")]
+pub enum Monitor {
+    #[default]
+    Mouse,
+    Number(u32),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum RawMonitor {
+    Number(u32),
+    Text(String),
+}
+
+impl TryFrom<RawMonitor> for Monitor {
+    type Error = String;
+
+    fn try_from(raw: RawMonitor) -> Result<Monitor, String> {
+        match raw {
+            RawMonitor::Number(n) if n >= 1 => Ok(Monitor::Number(n)),
+            RawMonitor::Text(text) if text == "mouse" => Ok(Monitor::Mouse),
+            RawMonitor::Number(n) => Err(format!("monitor {n} does not exist, numbers start at 1")),
+            RawMonitor::Text(text) => Err(format!("monitor must be \"mouse\" or a number, not \"{text}\"")),
+        }
+    }
+}
+
+impl From<Monitor> for RawMonitor {
+    fn from(monitor: Monitor) -> RawMonitor {
+        match monitor {
+            Monitor::Mouse => RawMonitor::Text("mouse".into()),
+            Monitor::Number(n) => RawMonitor::Number(n),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +73,10 @@ pub struct AppConfig {
     pub hide_title_bar: bool,
     #[serde(default = "yes")]
     pub enabled: bool,
+    #[serde(default)]
+    pub monitor: Monitor,
+    #[serde(default)]
+    pub slide_from: Edge,
 }
 
 impl AppConfig {
@@ -52,6 +94,8 @@ impl AppConfig {
             hide_from_taskbar: true,
             hide_title_bar: false,
             enabled: true,
+            monitor: Monitor::Mouse,
+            slide_from: Edge::Top,
         }
     }
 }
@@ -208,6 +252,8 @@ mod tests {
             hide_from_taskbar: true,
             hide_title_bar: false,
             enabled: true,
+            monitor: Monitor::Mouse,
+            slide_from: Edge::Top,
         }
     }
 
@@ -285,6 +331,32 @@ mod tests {
     fn parse_defaults_enabled_to_true() {
         assert!(parse(MINIMAL).unwrap().apps[0].enabled);
         assert!(AppConfig::template().enabled);
+    }
+
+    #[test]
+    fn parse_defaults_monitor_to_mouse_and_edge_to_top() {
+        let app = &parse(MINIMAL).unwrap().apps[0];
+        assert_eq!((app.monitor, app.slide_from), (Monitor::Mouse, Edge::Top));
+    }
+
+    #[test]
+    fn monitor_is_mouse_or_a_number_from_one() {
+        let with = |value: &str| parse(&MINIMAL.replace(r#""animation_ms":0"#, &format!(r#""animation_ms":0,"monitor":{value}"#)));
+        assert_eq!(with("2").unwrap().apps[0].monitor, Monitor::Number(2));
+        assert_eq!(with(r#""mouse""#).unwrap().apps[0].monitor, Monitor::Mouse);
+        assert!(with("0").is_err());
+        assert!(with(r#""left""#).is_err());
+    }
+
+    #[test]
+    fn monitor_and_edge_serialize_as_written_in_config() {
+        let mut app = AppConfig::template();
+        app.monitor = Monitor::Number(3);
+        app.slide_from = Edge::Right;
+        let text = serde_json::to_string(&app).unwrap();
+        assert!(text.contains(r#""monitor":3"#), "{text}");
+        assert!(text.contains(r#""slide_from":"right""#), "{text}");
+        assert!(serde_json::to_string(&AppConfig::template()).unwrap().contains(r#""monitor":"mouse""#));
     }
 
     #[test]

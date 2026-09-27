@@ -2,23 +2,27 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 
 use windows::core::{BOOL, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE};
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, E_UNEXPECTED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    MONITORINFOF_PRIMARY,
     EnumWindows, GetCursorPos, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
     IsWindowVisible, MessageBoxW, GW_OWNER, MB_ICONERROR, MB_OK,
 };
 
-use crate::geometry::{Insets, Rect};
+use crate::geometry::{Insets, Rect, Screen};
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -156,21 +160,67 @@ pub fn set_transitions(hwnd: HWND, enabled: bool) -> windows::core::Result<()> {
     }
 }
 
-pub fn work_area_at_cursor() -> windows::core::Result<Rect> {
-    let mut point = POINT::default();
-    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe {
-        GetCursorPos(&mut point)?;
-        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(monitor, &mut info).ok()?;
+fn display_number(device: &str) -> Option<u32> {
+    device.strip_prefix(r"\\.\DISPLAY")?.parse().ok()
+}
+
+fn to_rect(r: RECT) -> Rect {
+    Rect { left: r.left, top: r.top, width: r.right - r.left, height: r.bottom - r.top }
+}
+
+fn screen_of(monitor: HMONITOR) -> windows::core::Result<Screen> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    unsafe { GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).ok()? };
+    let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+    let device = String::from_utf16_lossy(&info.szDevice[..len]);
+    let number = display_number(&device)
+        .ok_or_else(|| windows::core::Error::new(E_UNEXPECTED, format!("unexpected monitor name {device}")))?;
+    Ok(Screen {
+        number,
+        monitor: to_rect(info.monitorInfo.rcMonitor),
+        work: to_rect(info.monitorInfo.rcWork),
+        primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+    })
+}
+
+pub fn screens() -> windows::core::Result<Vec<Screen>> {
+    unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> BOOL {
+        unsafe { (*(found.0 as *mut Vec<HMONITOR>)).push(monitor) };
+        TRUE
     }
-    let r = info.rcWork;
-    Ok(Rect { left: r.left, top: r.top, width: r.right - r.left, height: r.bottom - r.top })
+    let mut found: Vec<HMONITOR> = Vec::new();
+    unsafe { EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut found as *mut _ as isize)).ok()? };
+    let mut screens = found.into_iter().map(screen_of).collect::<windows::core::Result<Vec<_>>>()?;
+    screens.sort_by_key(|s| s.number);
+    Ok(screens)
+}
+
+pub fn screen_at_cursor() -> windows::core::Result<Screen> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point)? };
+    screen_of(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_number_from_device_name() {
+        assert_eq!(display_number(r"\\.\DISPLAY1"), Some(1));
+        assert_eq!(display_number(r"\\.\DISPLAY12"), Some(12));
+        assert_eq!(display_number(r"\\.\DISPLAY"), None);
+        assert_eq!(display_number("WinDisc"), None);
+    }
+
+    #[test]
+    fn screens_include_the_one_under_the_cursor() {
+        let all = screens().unwrap();
+        assert!(!all.is_empty());
+        assert!(all.iter().any(|s| s.primary));
+        assert!(all.contains(&screen_at_cursor().unwrap()));
+    }
 
     #[test]
     fn wide_adds_nul() {
@@ -210,7 +260,7 @@ mod tests {
 
     #[test]
     fn work_area_is_positive() {
-        let work = work_area_at_cursor().unwrap();
+        let work = screen_at_cursor().unwrap().work;
         assert!(work.width > 0 && work.height > 0);
     }
 }

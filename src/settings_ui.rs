@@ -4,9 +4,11 @@ use eframe::egui;
 use thiserror::Error;
 
 use crate::autostart;
-use crate::config::{self, AppConfig, Config, ConfigError, FieldError};
+use crate::config::{self, AppConfig, Config, ConfigError, Edge, FieldError, Monitor};
+use crate::geometry::Screen;
 use crate::hotkey::Hotkey;
 use crate::ipc::{self, IpcError};
+use crate::win;
 
 #[derive(Debug, Error)]
 pub enum SettingsError {
@@ -16,9 +18,30 @@ pub enum SettingsError {
     Registry(#[from] windows::core::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("cannot list the monitors: {0}")]
+    Screens(windows::core::Error),
     #[error("settings window failed: {0}")]
     Gui(#[from] eframe::Error),
 }
+
+fn monitor_options(screens: &[Screen], current: Monitor) -> Vec<(Monitor, String)> {
+    let mut options = vec![(Monitor::Mouse, "Monitor under the mouse".to_string())];
+    for s in screens {
+        let primary = if s.primary { " (primary)" } else { "" };
+        let m = s.monitor;
+        let label = format!("{} - {}x{} at {},{}{primary}", s.number, m.width, m.height, m.left, m.top);
+        options.push((Monitor::Number(s.number), label));
+    }
+    if let Monitor::Number(n) = current {
+        if !screens.iter().any(|s| s.number == n) {
+            options.push((current, format!("{n} (not connected)")));
+        }
+    }
+    options
+}
+
+const EDGES: [(Edge, &str); 4] =
+    [(Edge::Top, "Top"), (Edge::Bottom, "Bottom"), (Edge::Left, "Left"), (Edge::Right, "Right")];
 
 pub fn run() -> Result<(), SettingsError> {
     let path = config::config_path()?;
@@ -26,6 +49,7 @@ pub fn run() -> Result<(), SettingsError> {
     let exe = std::env::current_exe()?;
     let autostart_value = autostart::current(autostart::VALUE_NAME)?;
     let errors = config::validate(&config, config::exe_exists).err().unwrap_or_default();
+    let screens = win::screens().map_err(SettingsError::Screens)?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("airquake settings")
@@ -40,6 +64,7 @@ pub fn run() -> Result<(), SettingsError> {
         status: Status::None,
         exe,
         autostart_value,
+        screens,
     };
     eframe::run_native("airquake settings", options, Box::new(move |_cc| Ok(Box::new(app))))?;
     Ok(())
@@ -59,6 +84,7 @@ struct SettingsApp {
     status: Status,
     exe: PathBuf,
     autostart_value: Option<String>,
+    screens: Vec<Screen>,
 }
 
 impl eframe::App for SettingsApp {
@@ -102,6 +128,7 @@ impl SettingsApp {
 
     fn app_form(&mut self, ui: &mut egui::Ui, index: usize) {
         let errors = self.errors.clone();
+        let monitors = monitor_options(&self.screens, self.config.apps[index].monitor);
         let app = &mut self.config.apps[index];
         egui::Grid::new("form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("");
@@ -141,6 +168,24 @@ impl SettingsApp {
                 ui.text_edit_singleline(&mut app.hotkey);
                 ui.small("Type it, e.g. Ctrl+Alt+Backquote or Win+`");
                 field_error(ui, &errors, index, "hotkey");
+            });
+            ui.end_row();
+
+            ui.label("Monitor");
+            let current = monitors.iter().find(|(m, _)| *m == app.monitor).map_or("", |(_, label)| label.as_str());
+            egui::ComboBox::from_id_salt("monitor").selected_text(current).show_ui(ui, |ui| {
+                for (monitor, label) in &monitors {
+                    ui.selectable_value(&mut app.monitor, *monitor, label);
+                }
+            });
+            ui.end_row();
+
+            ui.label("Slide from");
+            let current = EDGES.iter().find(|(e, _)| *e == app.slide_from).map_or("", |(_, label)| *label);
+            egui::ComboBox::from_id_salt("slide_from").selected_text(current).show_ui(ui, |ui| {
+                for (edge, label) in EDGES {
+                    ui.selectable_value(&mut app.slide_from, edge, label);
+                }
             });
             ui.end_row();
 
@@ -257,6 +302,27 @@ fn field_error(ui: &mut egui::Ui, errors: &[FieldError], index: usize, field: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::Rect;
+
+    fn screen(number: u32, left: i32, primary: bool) -> Screen {
+        let monitor = Rect { left, top: 0, width: 2560, height: 1440 };
+        Screen { number, monitor, work: monitor, primary }
+    }
+
+    #[test]
+    fn monitor_options_list_mouse_then_each_screen() {
+        let screens = [screen(1, 0, true), screen(2, 2560, false)];
+        let options = monitor_options(&screens, Monitor::Mouse);
+        let labels: Vec<&str> = options.iter().map(|(_, label)| label.as_str()).collect();
+        assert_eq!(labels, ["Monitor under the mouse", "1 - 2560x1440 at 0,0 (primary)", "2 - 2560x1440 at 2560,0"]);
+        assert_eq!(options[2].0, Monitor::Number(2));
+    }
+
+    #[test]
+    fn monitor_options_keep_a_disconnected_choice() {
+        let options = monitor_options(&[screen(1, 0, true)], Monitor::Number(3));
+        assert_eq!(options.last().unwrap(), &(Monitor::Number(3), "3 (not connected)".to_string()));
+    }
 
     #[test]
     fn normalize_hotkeys_rewrites_to_canonical_names() {

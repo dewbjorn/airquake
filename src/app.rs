@@ -19,7 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_OVERLAPPED,
 };
 
-use crate::config::{self, AppConfig, Config, ConfigError};
+use crate::config::{self, AppConfig, Config, ConfigError, Monitor};
+use crate::geometry::{self, Screen};
 use crate::focus_watch::{self, FocusError, FocusHook};
 use crate::hotkey::{self, Hotkey};
 use crate::ipc;
@@ -231,6 +232,17 @@ fn install_panic_hook() {
     }));
 }
 
+/// The screen to show on, plus a warning when the configured monitor is not connected.
+fn screen_for(monitor: Monitor) -> windows::core::Result<(Screen, Option<String>)> {
+    let choice = match monitor {
+        Monitor::Mouse => None,
+        Monitor::Number(n) => Some(n),
+    };
+    let (screen, missing) = geometry::choose_screen(choice, &win::screens()?, win::screen_at_cursor()?);
+    let warning = missing.map(|n| format!("monitor {n} is not connected, showing on the monitor under the mouse"));
+    Ok((screen, warning))
+}
+
 fn start_timer(hwnd: HWND, id: usize, ms: u32) -> windows::core::Result<()> {
     if unsafe { SetTimer(Some(hwnd), id, ms, None) } == 0 {
         return Err(windows::core::Error::from_thread());
@@ -332,10 +344,13 @@ impl App {
         };
         // before the action: show() starts the slide and can still fail afterwards when Windows refuses focus
         start_timer(hwnd, ANIM_TIMER, 10)?;
+        let mut warning = None;
         match quake_window::toggle_action(window.kind(), window.is_focused()) {
             ToggleAction::Show => {
                 m.return_to = quake_window::focus_target(foreground, Some(window.hwnd()));
-                window.show(&m.cfg, &self.taskbar)?;
+                let (screen, missing) = screen_for(m.cfg.monitor)?;
+                warning = missing.map(|text| (m.cfg.name.clone(), text));
+                window.show(&m.cfg, &self.taskbar, screen)?;
             }
             ToggleAction::Hide => {
                 window.hide(&m.cfg)?;
@@ -344,6 +359,9 @@ impl App {
                 }
             }
             ToggleAction::Focus => window.focus()?,
+        }
+        if let Some((name, text)) = warning {
+            self.report(&name, &text);
         }
         Ok(())
     }
@@ -356,10 +374,14 @@ impl App {
             match window_finder::poll(pending) {
                 Ok(Some(found)) => {
                     m.pending = None;
-                    let shown = QuakeWindow::adopt(found).and_then(|mut window| {
-                        let result = window.show(&m.cfg, &self.taskbar);
+                    let shown = screen_for(m.cfg.monitor).map_err(ActionError::from).and_then(|(screen, missing)| {
+                        if let Some(text) = missing {
+                            problems.push((m.cfg.name.clone(), text));
+                        }
+                        let mut window = QuakeWindow::adopt(found)?;
+                        let result = window.show(&m.cfg, &self.taskbar, screen);
                         m.window = Some(window);
-                        result
+                        Ok(result?)
                     });
                     if let Err(e) = shown {
                         problems.push((m.cfg.name.clone(), e.to_string()));
@@ -482,7 +504,13 @@ impl App {
         for m in &mut self.apps {
             let Some(window) = &mut m.window else { continue };
             if matches!(window.kind(), PhaseKind::Hidden | PhaseKind::SlidingOut) {
-                if let Err(e) = window.show(&m.cfg, &self.taskbar) {
+                let shown = screen_for(m.cfg.monitor).map_err(ActionError::from).and_then(|(screen, missing)| {
+                    if let Some(text) = missing {
+                        problems.push((m.cfg.name.clone(), text));
+                    }
+                    Ok(window.show(&m.cfg, &self.taskbar, screen)?)
+                });
+                if let Err(e) = shown {
                     problems.push((m.cfg.name.clone(), e.to_string()));
                 }
             }
