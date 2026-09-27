@@ -70,6 +70,11 @@ fn lock_saved() -> MutexGuard<'static, Vec<Saved>> {
     SAVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn take_saved(key: isize) -> Option<Saved> {
+    let mut list = lock_saved();
+    list.iter().position(|s| s.hwnd == key).map(|i| list.remove(i))
+}
+
 pub struct QuakeWindow {
     hwnd: HWND,
     pid: u32,
@@ -92,13 +97,24 @@ impl QuakeWindow {
         };
         unsafe { GetWindowPlacement(hwnd, &mut placement)? };
         let topmost = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
+        let key = hwnd.0 as isize;
+        lock_saved().push(Saved { hwnd: key, placement, topmost });
         unsafe {
             if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
         }
-        let insets = win::frame_insets(hwnd)?;
-        lock_saved().push(Saved { hwnd: hwnd.0 as isize, placement, topmost });
+        let insets = match win::frame_insets(hwnd) {
+            Ok(insets) => insets,
+            Err(e) => {
+                // frame_insets failed after we already un-zoomed the window above; put it back
+                // the way it was found before reporting the root-cause error.
+                if let Some(saved) = take_saved(key) {
+                    let _ = restore(&saved);
+                }
+                return Err(e.into());
+            }
+        };
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
@@ -201,12 +217,7 @@ impl QuakeWindow {
     }
 
     pub fn release(self) -> Result<(), QuakeError> {
-        let key = self.hwnd.0 as isize;
-        let saved = {
-            let mut list = lock_saved();
-            list.iter().position(|s| s.hwnd == key).map(|i| list.remove(i))
-        };
-        match saved {
+        match take_saved(self.hwnd.0 as isize) {
             Some(saved) => Ok(restore(&saved)?),
             None => Ok(()),
         }
