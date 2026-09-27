@@ -3,7 +3,10 @@ use std::path::PathBuf;
 
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWA_TRANSITIONS_FORCEDISABLED,
+};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
@@ -138,6 +141,19 @@ pub fn frame_insets(hwnd: HWND) -> windows::core::Result<Insets> {
         right: outer.right - frame.right,
         bottom: outer.bottom - frame.bottom,
     })
+}
+
+// the hide fade of a captioned window plays after the slide and flickers at the top edge
+pub fn set_transitions(hwnd: HWND, enabled: bool) -> windows::core::Result<()> {
+    let disabled = BOOL::from(!enabled);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disabled as *const BOOL as *const c_void,
+            std::mem::size_of::<BOOL>() as u32,
+        )
+    }
 }
 
 pub fn work_area_at_cursor() -> windows::core::Result<Rect> {

@@ -108,10 +108,10 @@ impl QuakeWindow {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
         }
-        let insets = match win::frame_insets(hwnd) {
+        let insets = match win::frame_insets(hwnd).and_then(|insets| win::set_transitions(hwnd, false).map(|()| insets)) {
             Ok(insets) => insets,
             Err(e) => {
-                // frame_insets failed after we already un-zoomed the window above; put it back
+                // frame_insets or set_transitions failed after we already un-zoomed the window above; put it back
                 // the way it was found before reporting the root-cause error.
                 if let Some(saved) = take_saved(key) {
                     let _ = restore(&saved);
@@ -247,12 +247,14 @@ fn restore(saved: &Saved) -> windows::core::Result<()> {
         }
         // hide first so the re-show adds back the taskbar button removed by DeleteTab
         let _ = ShowWindow(hwnd, SW_HIDE);
+        let transitions_result = win::set_transitions(hwnd, true);
         let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let style_result = set_style(hwnd, chrome_style(current, saved.style, false));
         let placement_result = SetWindowPlacement(hwnd, &saved.placement);
         let z = if saved.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
         let zorder_result = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, flags);
+        transitions_result?;
         style_result?;
         placement_result?;
         zorder_result?;
