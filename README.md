@@ -10,6 +10,7 @@ Airquake turns any Windows program into a drop-down window, like the console in 
 ## Features
 
 - One hotkey per program. If the program isn't running, Airquake launches it first.
+- Record a hotkey by pressing it, including combinations with the Win key.
 - Slides in from the top, bottom, left or right edge of the screen.
 - Shows on a monitor you choose, or on the one under the mouse.
 - Keeps the size you drag the window to and the monitor you move it to.
@@ -22,7 +23,7 @@ It works with ordinary Win32 apps, Windows Terminal and Electron apps.
 
 1. Download `airquake-*.exe` from the [latest release](https://github.com/dewbjorn/airquake/releases/latest).
 2. Run it. The settings window opens.
-3. Click **Add**, pick a program, type a hotkey like `Ctrl+Alt+Backquote` and click **Save**.
+3. Click **Add** and pick a program. Click **Record** and press the hotkey you want, or type one like `Ctrl+Alt+Backquote`. Then click **Save**.
 
 Airquake runs in the system tray. Run the exe again any time to get back to the settings.
 
@@ -39,6 +40,6 @@ cargo build --release   # target/x86_64-pc-windows-gnu/release/airquake.exe
 cargo test              # runs the tests on Windows through WSL interop
 ```
 
-`scripts/smoke.ps1` drives the real app end to end: it presses hotkeys, drags window edges and moves windows between monitors. Copy the exe to a Windows folder and run it there with Airquake closed.
+`scripts/smoke.ps1` drives the real app end to end: it presses hotkeys, records one in the settings window, drags window edges and moves windows between monitors. Copy the exe to a Windows folder and run it there with Airquake closed.
 
 GitHub Actions builds the releases. Push a tag that matches the version in `Cargo.toml`, like `v0.1.0`.
