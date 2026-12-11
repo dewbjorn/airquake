@@ -127,6 +127,26 @@ fn is_cloaked(hwnd: HWND) -> bool {
     result.is_ok() && cloaked != 0
 }
 
+pub fn window_rect(hwnd: HWND) -> windows::core::Result<Rect> {
+    let mut outer = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut outer)? };
+    Ok(to_rect(outer))
+}
+
+/// The window as the user sees it, without the invisible resize borders.
+pub fn visible_rect(hwnd: HWND) -> windows::core::Result<Rect> {
+    let mut frame = RECT::default();
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut frame as *mut _ as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )?;
+    }
+    Ok(to_rect(frame))
+}
+
 pub fn frame_insets(hwnd: HWND) -> windows::core::Result<Insets> {
     let mut outer = RECT::default();
     let mut frame = RECT::default();

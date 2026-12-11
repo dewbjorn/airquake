@@ -58,6 +58,12 @@ function Write-Config([string]$edge, [string]$monitor = '"mouse"') {
 "@ | Set-Content -Path $config -Encoding UTF8
 }
 function Find-Settings { [W]::FindWindowW([NullString]::Value, 'Airquake settings') }
+function Move-To-Next-Monitor([byte]$arrow) {
+    foreach ($vk in 0x5B, 0x10) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
+    [W]::keybd_event($arrow, 0, 1, [UIntPtr]::Zero)
+    [W]::keybd_event($arrow, 0, 3, [UIntPtr]::Zero)
+    foreach ($vk in 0x10, 0x5B) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
+}
 function Press-Hotkey {
     foreach ($vk in 0x11, 0x12, 0x79) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
     foreach ($vk in 0x79, 0x12, 0x11) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
@@ -154,6 +160,27 @@ try {
         $wa = $other.WorkingArea
         $inside = $r.Top -eq $wa.Top -and $r.Left -ge $wa.Left -and $r.Right -le $wa.Right
         Check "shown on monitor $number, not the mouse's (got $($r.Left),$($r.Top), work area $($wa.Left),$($wa.Top),$($wa.Right),$($wa.Bottom))" $inside
+
+        $mouseScreen = [System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.Bounds.Contains($pt.X, $pt.Y) } | Select-Object -First 1
+        $mouseNumber = [int]($mouseScreen.DeviceName -replace '^\\\\\.\\DISPLAY', '')
+        foreach ($arrow in 0x27, 0x25) {
+            [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+            if ($mouseScreen.Bounds.Contains($r.Left + 10, $r.Top + 10)) { break }
+            Move-To-Next-Monitor $arrow
+            Start-Sleep -Milliseconds 800
+        }
+        [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+        Check "Win+Shift+Arrow moved the window to monitor $mouseNumber" ($mouseScreen.Bounds.Contains($r.Left + 10, $r.Top + 10))
+        Press-Hotkey
+        Start-Sleep -Milliseconds 800
+        Check 'hidden after moving monitors' (-not [W]::IsWindowVisible($hwnd))
+        $saved = (Get-Content -Raw $config | ConvertFrom-Json).apps[0].monitor
+        Check "new monitor saved to config (got $saved, want $mouseNumber)" ($saved -eq $mouseNumber)
+        Press-Hotkey
+        Start-Sleep -Milliseconds 800
+        [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+        $mw = $mouseScreen.WorkingArea
+        Check "shown again on monitor $mouseNumber (got $($r.Left),$($r.Top))" ($r.Top -eq $mw.Top -and $r.Left -ge $mw.Left -and $r.Right -le $mw.Right)
     } else {
         Write-Host 'SKIP specific monitor: only one monitor connected'
     }

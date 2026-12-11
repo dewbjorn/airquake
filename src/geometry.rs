@@ -56,6 +56,25 @@ pub fn choose_screen(choice: Option<u32>, screens: &[Screen], cursor: Screen) ->
     }
 }
 
+fn overlap_area(a: Rect, b: Rect) -> i64 {
+    let width = a.right().min(b.right()) - a.left.max(b.left);
+    let height = a.bottom().min(b.bottom()) - a.top.max(b.top);
+    if width <= 0 || height <= 0 {
+        return 0;
+    }
+    i64::from(width) * i64::from(height)
+}
+
+/// The screen that holds most of `rect`, or `None` when it is on no screen at all.
+pub fn screen_for_rect(rect: Rect, screens: &[Screen]) -> Option<Screen> {
+    screens
+        .iter()
+        .map(|s| (overlap_area(rect, s.monitor), s))
+        .filter(|(area, _)| *area > 0)
+        .max_by_key(|(area, _)| *area)
+        .map(|(_, s)| *s)
+}
+
 pub fn shown_rect(work: Rect, width_pct: u32, height_pct: u32, edge: Edge) -> Rect {
     let width = (i64::from(work.width) * i64::from(width_pct) / 100) as i32;
     let height = (i64::from(work.height) * i64::from(height_pct) / 100) as i32;
@@ -283,6 +302,22 @@ mod tests {
         let cursor = screens[1];
         assert_eq!(choose_screen(None, &screens, cursor), (cursor, None));
         assert_eq!(choose_screen(Some(1), &screens, cursor), (screens[0], None));
+    }
+
+    #[test]
+    fn screen_for_rect_picks_the_screen_holding_most_of_the_window() {
+        let screens = [screen(1, 0), screen(2, 1920)];
+        let mostly_right = Rect { left: 1800, top: 0, width: 600, height: 400 };
+        assert_eq!(screen_for_rect(mostly_right, &screens), Some(screens[1]));
+        let mostly_left = Rect { left: 1500, top: 0, width: 600, height: 400 };
+        assert_eq!(screen_for_rect(mostly_left, &screens), Some(screens[0]));
+    }
+
+    #[test]
+    fn screen_for_rect_is_none_off_every_screen() {
+        let screens = [screen(1, 0)];
+        assert_eq!(screen_for_rect(Rect { left: 0, top: -500, width: 300, height: 400 }, &screens), None);
+        assert_eq!(screen_for_rect(Rect { left: 1920, top: 0, width: 300, height: 400 }, &screens), None);
     }
 
     #[test]

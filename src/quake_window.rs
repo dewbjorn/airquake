@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CAPTION, WS_EX_TOPMOST, WS_THICKFRAME,
 };
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, Monitor};
 use crate::geometry::{self, Edge, Insets, Rect, Screen, Slide};
 use crate::win;
 
@@ -142,6 +142,23 @@ impl QuakeWindow {
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    pub fn visible_rect(&self) -> windows::core::Result<Rect> {
+        win::visible_rect(self.hwnd)
+    }
+
+    /// Takes where the window is now as its shown place on `screen`, so the next slide out
+    /// starts there instead of jumping back to where Airquake put it.
+    pub fn rebase(&mut self, screen: Screen) -> windows::core::Result<()> {
+        if !matches!(self.phase, Phase::Shown) {
+            return Ok(());
+        }
+        self.shown = win::window_rect(self.hwnd)?;
+        self.monitor = screen.monitor;
+        self.hidden = geometry::hidden_rect(self.shown, self.monitor, self.edge);
+        self.current = geometry::axis_pos(self.shown, self.edge);
+        Ok(())
     }
 
     pub fn is_alive(&self) -> bool {
@@ -282,6 +299,15 @@ impl QuakeWindow {
             None => Ok(()),
         }
     }
+}
+
+/// The config after the user moved the window to `screen`. Apps that follow the mouse keep doing so.
+pub fn followed_config(cfg: &AppConfig, screen: &Screen) -> AppConfig {
+    let mut next = cfg.clone();
+    if let Monitor::Number(_) = cfg.monitor {
+        next.monitor = Monitor::Number(screen.number);
+    }
+    next
 }
 
 pub fn focus_target(foreground: HWND, own: Option<HWND>) -> Option<HWND> {
@@ -444,6 +470,24 @@ mod tests {
         let measured = Insets { left: 7, top: 0, right: 7, bottom: 7 };
         assert_eq!(shown_insets(measured, true), Insets::default());
         assert_eq!(shown_insets(measured, false), measured);
+    }
+
+    fn screen(number: u32) -> Screen {
+        let monitor = Rect { left: 1920 * (number as i32 - 1), top: 0, width: 1920, height: 1080 };
+        Screen { number, monitor, work: Rect { height: 1040, ..monitor }, primary: number == 1 }
+    }
+
+    #[test]
+    fn followed_config_moves_a_pinned_app_to_the_new_monitor() {
+        let cfg = AppConfig { monitor: Monitor::Number(1), ..AppConfig::template() };
+        assert_eq!(followed_config(&cfg, &screen(2)), AppConfig { monitor: Monitor::Number(2), ..cfg.clone() });
+        assert_eq!(followed_config(&cfg, &screen(1)), cfg);
+    }
+
+    #[test]
+    fn followed_config_keeps_following_the_mouse() {
+        let cfg = AppConfig { monitor: Monitor::Mouse, ..AppConfig::template() };
+        assert_eq!(followed_config(&cfg, &screen(2)), cfg);
     }
 
     #[test]

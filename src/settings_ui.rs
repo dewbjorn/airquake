@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use eframe::egui;
 use thiserror::Error;
@@ -17,7 +20,7 @@ pub enum SettingsError {
     #[error("cannot read the Start with Windows setting: {0}")]
     Registry(#[from] windows::core::Error),
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
     #[error("cannot list the monitors: {0}")]
     Screens(windows::core::Error),
     #[error("the built-in window icon is broken: {0}")]
@@ -52,6 +55,7 @@ const EDGES: [(Edge, &str); 4] =
 pub fn run() -> Result<(), SettingsError> {
     let path = config::config_path()?;
     let config = config::read_or_create(&path)?;
+    let stamp = modified(&path)?;
     let exe = std::env::current_exe()?;
     let autostart_value = upgrade_autostart(&exe)?;
     let errors = config::validate(&config, config::exe_exists).err().unwrap_or_default();
@@ -65,6 +69,8 @@ pub fn run() -> Result<(), SettingsError> {
     };
     let app = SettingsApp {
         path,
+        saved: config.clone(),
+        stamp,
         config,
         selected: None,
         errors,
@@ -86,6 +92,9 @@ enum Status {
 struct SettingsApp {
     path: PathBuf,
     config: Config,
+    // the file as last read or written, to tell unsaved edits from changes Airquake made
+    saved: Config,
+    stamp: Option<SystemTime>,
     selected: Option<usize>,
     errors: Vec<FieldError>,
     status: Status,
@@ -96,6 +105,8 @@ struct SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.pick_up_external_changes();
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
         egui::Panel::left("apps").resizable(false).default_size(200.0).show(ui, |ui| self.app_list(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.selected {
@@ -108,6 +119,34 @@ impl eframe::App for SettingsApp {
 }
 
 impl SettingsApp {
+    fn pick_up_external_changes(&mut self) {
+        let stamp = match modified(&self.path) {
+            Ok(stamp) => stamp,
+            Err(e) => {
+                self.status = Status::Error(format!("cannot check {} for changes: {e}", self.path.display()));
+                return;
+            }
+        };
+        if stamp == self.stamp || stamp.is_none() {
+            return;
+        }
+        self.stamp = stamp;
+        match config::read(&self.path) {
+            Ok(disk) => {
+                if self.config == self.saved {
+                    self.errors.clear();
+                }
+                self.config = merge_external(&self.config, &self.saved, &disk);
+                self.saved = disk;
+                if self.selected.is_some_and(|i| i >= self.config.apps.len()) {
+                    self.selected = None;
+                }
+                self.status = Status::Info("Loaded changes made to config.json outside this window.".into());
+            }
+            Err(e) => self.status = Status::Error(format!("config.json changed but cannot be read - {e}")),
+        }
+    }
+
     fn app_list(&mut self, ui: &mut egui::Ui) {
         for (index, app) in self.config.apps.iter().enumerate() {
             let flagged = self.errors.iter().any(|e| e.app_index == index);
@@ -286,12 +325,52 @@ impl SettingsApp {
             self.status = Status::Error(e.to_string());
             return;
         }
+        self.saved = self.config.clone();
+        match modified(&self.path) {
+            Ok(stamp) => self.stamp = stamp,
+            Err(e) => {
+                self.status = Status::Error(format!("Saved, but cannot check {} for changes: {e}", self.path.display()));
+                return;
+            }
+        }
         self.status = match ipc::post_reload() {
             Ok(()) => Status::Info("Saved. Airquake reloaded the config.".into()),
             Err(IpcError::NotRunning) => Status::Info("Saved. Airquake is not running, changes apply when it starts.".into()),
             Err(e) => Status::Error(format!("Saved, but reload failed - {e}")),
         };
     }
+}
+
+fn modified(path: &Path) -> io::Result<Option<SystemTime>> {
+    match fs::metadata(path) {
+        Ok(meta) => meta.modified().map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `disk` is the file now, `base` the file when `local` was loaded from it. Without unsaved
+/// edits the file wins. With them, an app takes the disk value of each field Airquake writes
+/// itself (monitor and size), unless that field was edited here too.
+fn merge_external(local: &Config, base: &Config, disk: &Config) -> Config {
+    if local == base {
+        return disk.clone();
+    }
+    let find = |config: &Config, exe: &Path| config.apps.iter().find(|a| config::same_path(&a.exe, exe)).cloned();
+    let mut merged = local.clone();
+    for app in &mut merged.apps {
+        let (Some(before), Some(after)) = (find(base, &app.exe), find(disk, &app.exe)) else { continue };
+        if app.monitor == before.monitor {
+            app.monitor = after.monitor;
+        }
+        if app.width_pct == before.width_pct {
+            app.width_pct = after.width_pct;
+        }
+        if app.height_pct == before.height_pct {
+            app.height_pct = after.height_pct;
+        }
+    }
+    merged
 }
 
 fn upgrade_autostart(exe: &std::path::Path) -> windows::core::Result<Option<String>> {
@@ -346,6 +425,47 @@ mod tests {
     fn window_icon_decodes() {
         let icon = window_icon().unwrap();
         assert_eq!((icon.width, icon.height), (256, 256));
+    }
+
+    fn app(name: &str, exe: &str) -> AppConfig {
+        AppConfig { name: name.into(), exe: PathBuf::from(exe), ..AppConfig::template() }
+    }
+
+    #[test]
+    fn merge_without_unsaved_edits_takes_the_file() {
+        let base = Config { apps: vec![app("A", r"C:\a.exe")] };
+        let disk = Config { apps: vec![app("Renamed", r"C:\a.exe"), app("B", r"C:\b.exe")] };
+        assert_eq!(merge_external(&base, &base, &disk), disk);
+    }
+
+    #[test]
+    fn merge_keeps_unsaved_edits_and_takes_size_and_monitor_from_the_file() {
+        let base = Config { apps: vec![app("A", r"C:\a.exe"), app("B", r"C:\b.exe")] };
+        let mut local = base.clone();
+        local.apps[0].name = "Edited".into();
+        local.apps[1].width_pct = 70;
+        let mut disk = base.clone();
+        disk.apps[0].height_pct = 80;
+        disk.apps[0].monitor = Monitor::Number(2);
+        disk.apps[1].width_pct = 90;
+        let merged = merge_external(&local, &base, &disk);
+        assert_eq!(merged.apps[0], AppConfig { height_pct: 80, monitor: Monitor::Number(2), ..local.apps[0].clone() });
+        assert_eq!(merged.apps[1].width_pct, 70);
+    }
+
+    #[test]
+    fn merge_matches_apps_by_program_not_position() {
+        let base = Config { apps: vec![app("A", r"C:\a.exe"), app("B", r"C:\b.exe")] };
+        let local = Config { apps: vec![app("B", r"C:\b.exe")] };
+        let mut disk = base.clone();
+        disk.apps[1].height_pct = 75;
+        assert_eq!(merge_external(&local, &base, &disk).apps[0].height_pct, 75);
+    }
+
+    #[test]
+    fn modified_is_none_for_a_missing_file() {
+        let path = std::env::temp_dir().join(format!("airquake-test-{}-no-such-config.json", std::process::id()));
+        assert_eq!(modified(&path).unwrap(), None);
     }
 
     #[test]

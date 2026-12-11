@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -49,6 +49,8 @@ pub enum AppError {
 
 #[derive(Debug, Error)]
 enum ActionError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
     #[error(transparent)]
     Quake(#[from] QuakeError),
     #[error(transparent)]
@@ -265,6 +267,30 @@ fn screen_for(monitor: Monitor) -> windows::core::Result<(Screen, Option<String>
     Ok((screen, warning))
 }
 
+/// Before a slide out: start it from where the window is now, and save the monitor it was
+/// moved to for apps pinned to one.
+fn follow_window(m: &mut Managed, config_path: &Path) -> Result<(), ActionError> {
+    let Some(window) = &mut m.window else { return Ok(()) };
+    if window.kind() != PhaseKind::Shown {
+        return Ok(());
+    }
+    let visible = window.visible_rect()?;
+    let Some(screen) = geometry::screen_for_rect(visible, &win::screens()?) else {
+        return Ok(());
+    };
+    window.rebase(screen)?;
+    let next = quake_window::followed_config(&m.cfg, &screen);
+    if next != m.cfg {
+        config::update_app(config_path, &m.cfg.exe, |app| {
+            app.monitor = next.monitor;
+            app.width_pct = next.width_pct;
+            app.height_pct = next.height_pct;
+        })?;
+        m.cfg = next;
+    }
+    Ok(())
+}
+
 fn start_timer(hwnd: HWND, id: usize, ms: u32) -> windows::core::Result<()> {
     if unsafe { SetTimer(Some(hwnd), id, ms, None) } == 0 {
         return Err(windows::core::Error::from_thread());
@@ -361,21 +387,29 @@ impl App {
                 }
             }
         }
-        let Some(window) = m.window.as_mut() else {
+        let Some(window) = &m.window else {
             return Ok(());
         };
+        let action = quake_window::toggle_action(window.kind(), window.is_focused());
         // before the action: show() starts the slide and can still fail afterwards when Windows refuses focus
         start_timer(hwnd, ANIM_TIMER, 10)?;
         let mut warning = None;
-        match quake_window::toggle_action(window.kind(), window.is_focused()) {
+        match action {
             ToggleAction::Show => {
-                m.return_to = quake_window::focus_target(foreground, Some(window.hwnd()));
                 let (screen, missing) = screen_for(m.cfg.monitor)?;
                 warning = missing.map(|text| (m.cfg.name.clone(), text));
-                window.show(&m.cfg, &self.taskbar, screen)?;
+                if let Some(window) = &mut m.window {
+                    m.return_to = quake_window::focus_target(foreground, Some(window.hwnd()));
+                    window.show(&m.cfg, &self.taskbar, screen)?;
+                }
             }
             ToggleAction::Hide => {
-                window.hide(&m.cfg)?;
+                if let Err(e) = follow_window(m, &self.config_path) {
+                    warning = Some((m.cfg.name.clone(), format!("could not keep the window's new place: {e}")));
+                }
+                if let Some(window) = &mut m.window {
+                    window.hide(&m.cfg)?;
+                }
                 if let Some(target) = m.return_to.take() {
                     quake_window::return_focus(target)?;
                 }
@@ -467,9 +501,15 @@ impl App {
         let foreground_pid = win::window_pid(foreground);
         let mut problems = Vec::new();
         for m in &mut self.apps {
-            let Some(window) = &mut m.window else { continue };
+            let Some(window) = &m.window else { continue };
             let visible = matches!(window.kind(), PhaseKind::Shown | PhaseKind::SlidingIn);
-            if visible && focus_watch::should_hide(window.pid(), foreground_pid, m.cfg.hide_on_focus_loss) {
+            if !visible || !focus_watch::should_hide(window.pid(), foreground_pid, m.cfg.hide_on_focus_loss) {
+                continue;
+            }
+            if let Err(e) = follow_window(m, &self.config_path) {
+                problems.push((m.cfg.name.clone(), format!("could not keep the window's new place: {e}")));
+            }
+            if let Some(window) = &mut m.window {
                 if let Err(e) = window.hide(&m.cfg) {
                     problems.push((m.cfg.name.clone(), e.to_string()));
                 }

@@ -131,6 +131,8 @@ pub enum ConfigError {
     Invalid { path: PathBuf, errors: Vec<FieldError> },
     #[error("cannot write {}: {source}", .path.display())]
     Write { path: PathBuf, source: io::Error },
+    #[error("{} has no enabled app for {}", .path.display(), .exe.display())]
+    AppMissing { path: PathBuf, exe: PathBuf },
 }
 
 fn join_errors(errors: &[FieldError]) -> String {
@@ -149,16 +151,32 @@ pub fn parse(text: &str) -> Result<Config, serde_json::Error> {
     serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
+pub fn read(path: &Path) -> Result<Config, ConfigError> {
+    let text = fs::read_to_string(path).map_err(|source| ConfigError::Read { path: path.to_owned(), source })?;
+    parse(&text).map_err(|source| ConfigError::Parse { path: path.to_owned(), source })
+}
+
 pub fn read_or_create(path: &Path) -> Result<Config, ConfigError> {
-    match fs::read_to_string(path) {
-        Ok(text) => parse(&text).map_err(|source| ConfigError::Parse { path: path.to_owned(), source }),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+    match read(path) {
+        Err(ConfigError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             let config = Config::default();
             save(path, &config)?;
             Ok(config)
         }
-        Err(source) => Err(ConfigError::Read { path: path.to_owned(), source }),
+        other => other,
     }
+}
+
+/// Changes the enabled app for `exe` in the file, leaving the rest of the file as it is on disk.
+pub fn update_app(path: &Path, exe: &Path, change: impl FnOnce(&mut AppConfig)) -> Result<(), ConfigError> {
+    let mut config = read(path)?;
+    let app = config
+        .apps
+        .iter_mut()
+        .find(|a| a.enabled && same_path(&a.exe, exe))
+        .ok_or_else(|| ConfigError::AppMissing { path: path.to_owned(), exe: exe.to_owned() })?;
+    change(app);
+    save(path, &config)
 }
 
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
@@ -409,6 +427,41 @@ mod tests {
         let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A")] };
         save(&path, &config).unwrap();
         assert_eq!(read_or_create(&path).unwrap(), config);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_does_not_create_a_missing_file() {
+        let dir = temp_dir("read-missing");
+        let path = dir.join("config.json");
+        assert!(matches!(read(&path), Err(ConfigError::Read { .. })));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn update_app_changes_only_the_enabled_app_for_that_exe() {
+        let dir = temp_dir("update");
+        let path = dir.join("config.json");
+        let mut off = sample("Off", r"C:\a.exe", "Ctrl+A");
+        off.enabled = false;
+        let on = sample("On", r"C:\A.EXE", "Ctrl+B");
+        let other = sample("Other", r"C:\b.exe", "Ctrl+C");
+        save(&path, &Config { apps: vec![off.clone(), on.clone(), other.clone()] }).unwrap();
+        update_app(&path, Path::new(r"C:\a.exe"), |app| app.monitor = Monitor::Number(2)).unwrap();
+        let after = read(&path).unwrap();
+        assert_eq!(after.apps[0], off);
+        assert_eq!(after.apps[1], AppConfig { monitor: Monitor::Number(2), ..on });
+        assert_eq!(after.apps[2], other);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn update_app_fails_when_the_app_is_gone() {
+        let dir = temp_dir("update-missing");
+        let path = dir.join("config.json");
+        save(&path, &Config { apps: vec![sample("B", r"C:\b.exe", "Ctrl+B")] }).unwrap();
+        let result = update_app(&path, Path::new(r"C:\a.exe"), |app| app.height_pct = 80);
+        assert!(matches!(result, Err(ConfigError::AppMissing { .. })));
         fs::remove_dir_all(&dir).unwrap();
     }
 
