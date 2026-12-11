@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::config::{self, AppConfig, Config, ConfigError, Monitor};
 use crate::geometry::{self, Rect, Screen};
-use crate::focus_watch::{self, FocusError, FocusHook, MoveSizeHook};
+use crate::focus_watch::{FocusError, FocusHook, MoveSizeHook};
 use crate::hotkey::{self, Hotkey};
 use crate::ipc::{self, IpcError};
 use crate::quake_window::{self, PhaseKind, QuakeError, QuakeWindow, ToggleAction};
@@ -514,7 +514,7 @@ impl App {
         for m in &mut self.apps {
             let Some(window) = &m.window else { continue };
             let visible = matches!(window.kind(), PhaseKind::Shown | PhaseKind::SlidingIn);
-            if !visible || !focus_watch::should_hide(window.pid(), foreground_pid, m.cfg.hide_on_focus_loss) {
+            if !visible || !crate::quake::should_hide(window.pid(), foreground_pid, m.cfg.hide_on_focus_loss) {
                 continue;
             }
             if let Err(e) = follow_window(m, &self.config_path, None) {

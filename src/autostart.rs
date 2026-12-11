@@ -10,6 +10,8 @@ use windows::Win32::System::Registry::{
 use crate::win::wide;
 
 pub const VALUE_NAME: &str = "airquake";
+pub const LABEL: &str = "Start with Windows";
+pub type Error = windows::core::Error;
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
 pub fn run_command(exe: &Path) -> String {

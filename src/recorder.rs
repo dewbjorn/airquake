@@ -1,20 +1,29 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
+#[cfg(windows)]
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(windows)]
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::System::Threading::GetCurrentThreadId;
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
     HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
 };
 
 use crate::hotkey::{self, Hotkey, Modifiers};
+#[cfg(target_os = "macos")]
+pub use crate::mac::record_hook::RecordingHook;
 
 const ESCAPE: u16 = 0x1B;
 pub const HELPER_ARG: &str = "--record-hotkey";
@@ -92,11 +101,12 @@ impl Recorder {
 
 static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
 
-fn lock() -> MutexGuard<'static, Option<Recorder>> {
+pub(crate) fn lock() -> MutexGuard<'static, Option<Recorder>> {
     // the hook must answer quickly and never panic, and a poisoned recorder is still usable
     RECORDER.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(windows)]
 /// A low-level keyboard hook that records the next hotkey. It sees the Win key and keys that
 /// are registered as hotkeys, and keeps them from Windows and other programs while recording.
 /// It runs on its own thread: Windows calls the hook through that thread's message loop.
@@ -112,6 +122,7 @@ pub struct RecordingState {
     pub finished: bool,
 }
 
+#[cfg(windows)]
 impl RecordingHook {
     pub fn start() -> windows::core::Result<RecordingHook> {
         let already_down = (0x01..=0xFEu16).filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0).collect();
@@ -135,6 +146,7 @@ impl RecordingHook {
     }
 }
 
+#[cfg(windows)]
 impl Drop for RecordingHook {
     fn drop(&mut self) {
         unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.expect("stop the hook thread");
@@ -145,6 +157,7 @@ impl Drop for RecordingHook {
     }
 }
 
+#[cfg(windows)]
 fn hook_thread(started: mpsc::Sender<windows::core::Result<u32>>) {
     let hook = unsafe {
         GetModuleHandleW(None)
@@ -168,6 +181,7 @@ fn hook_thread(started: mpsc::Sender<windows::core::Result<u32>>) {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -312,6 +326,7 @@ impl Drop for RecordingProcess {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+    #[cfg(windows)]
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
     };
@@ -398,6 +413,7 @@ mod tests {
         assert_eq!(r.modifiers(), Modifiers::default());
     }
 
+    #[cfg(windows)]
     fn key_input(vk: u16, down: bool) -> INPUT {
         let flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
         INPUT {
@@ -466,6 +482,7 @@ mod tests {
         assert!(shared.lock().unwrap().clone().unwrap().finished);
     }
 
+    #[cfg(windows)]
     #[test]
     fn hook_records_real_key_presses() {
         let hook = RecordingHook::start().unwrap();

@@ -1,11 +1,23 @@
 use std::fmt;
 
 use thiserror::Error;
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
 };
+
+// the config stores the same key codes on both systems; only the modifier names differ
+#[cfg(windows)]
+pub const ALT: &str = "Alt";
+#[cfg(windows)]
+pub const SUPER: &str = "Win";
+#[cfg(target_os = "macos")]
+pub const ALT: &str = "Option";
+#[cfg(target_os = "macos")]
+pub const SUPER: &str = "Cmd";
 
 const NAMED_KEYS: &[(&str, u16)] = &[
     ("Backquote", 0xC0),
@@ -86,10 +98,10 @@ impl Modifiers {
 
     /// The held modifiers as they start a hotkey, e.g. `Ctrl+Alt+`.
     pub fn prefix(self) -> String {
-        [(self.ctrl, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+"), (self.win, "Win+")]
+        [(self.ctrl, "Ctrl"), (self.alt, ALT), (self.shift, "Shift"), (self.win, SUPER)]
             .iter()
             .filter(|(on, _)| *on)
-            .map(|(_, name)| *name)
+            .map(|(_, name)| format!("{name}+"))
             .collect()
     }
 }
@@ -112,7 +124,7 @@ pub enum HotkeyParseError {
     MissingKey,
     #[error("hotkey has more than one key ('{0}' and '{1}')")]
     TwoKeys(String, String),
-    #[error("hotkey needs at least one of Ctrl, Alt, Shift, Win")]
+    #[error("hotkey needs at least one of Ctrl, {ALT}, Shift, {SUPER}")]
     NoModifier,
 }
 
@@ -125,10 +137,10 @@ impl Hotkey {
         let mut key: Option<(String, u16)> = None;
         for part in text.split('+').map(str::trim) {
             let flag = match part.to_ascii_lowercase().as_str() {
-                "ctrl" => Some(&mut mods.ctrl),
-                "alt" => Some(&mut mods.alt),
+                "ctrl" | "control" => Some(&mut mods.ctrl),
+                "alt" | "option" | "opt" => Some(&mut mods.alt),
                 "shift" => Some(&mut mods.shift),
-                "win" => Some(&mut mods.win),
+                "win" | "cmd" | "command" => Some(&mut mods.win),
                 _ => None,
             };
             if let Some(flag) = flag {
@@ -151,6 +163,7 @@ impl Hotkey {
         Ok(Hotkey { mods, vk })
     }
 
+    #[cfg(windows)]
     pub fn win32_modifiers(self) -> HOT_KEY_MODIFIERS {
         let mut m = MOD_NOREPEAT;
         if self.mods.ctrl {
@@ -224,10 +237,12 @@ pub fn key_name(vk: u16) -> Option<String> {
     Some(name)
 }
 
+#[cfg(windows)]
 pub fn register(hwnd: Option<HWND>, id: i32, hotkey: Hotkey) -> windows::core::Result<()> {
     unsafe { RegisterHotKey(hwnd, id, hotkey.win32_modifiers(), u32::from(hotkey.vk)) }
 }
 
+#[cfg(windows)]
 pub fn unregister(hwnd: Option<HWND>, id: i32) -> windows::core::Result<()> {
     unsafe { UnregisterHotKey(hwnd, id) }
 }
@@ -308,7 +323,14 @@ mod tests {
 
     #[test]
     fn formats_in_canonical_order() {
-        assert_eq!(Hotkey::parse("shift+win+ctrl+alt+f12").unwrap().to_string(), "Ctrl+Alt+Shift+Win+F12");
+        let expected = format!("Ctrl+{ALT}+Shift+{SUPER}+F12");
+        assert_eq!(Hotkey::parse("shift+win+ctrl+alt+f12").unwrap().to_string(), expected);
+    }
+
+    #[test]
+    fn mac_modifier_names_are_accepted_everywhere() {
+        assert_eq!(Hotkey::parse("Cmd+Option+A").unwrap(), Hotkey::parse("Win+Alt+A").unwrap());
+        assert_eq!(Hotkey::parse("command+opt+control+A").unwrap(), Hotkey::parse("Win+Alt+Ctrl+A").unwrap());
     }
 
     #[test]
@@ -329,12 +351,14 @@ mod tests {
         assert_eq!(Hotkey::parse("Ctrl+ctrl+A"), Err(HotkeyParseError::Repeated("ctrl".into())));
     }
 
+    #[cfg(windows)]
     #[test]
     fn win32_modifiers_include_norepeat() {
         let hk = Hotkey::parse("Ctrl+Win+A").unwrap();
         assert_eq!(hk.win32_modifiers(), MOD_CONTROL | MOD_WIN | MOD_NOREPEAT);
     }
 
+    #[cfg(windows)]
     #[test]
     fn registering_a_taken_hotkey_fails() {
         let hk = Hotkey::parse("Ctrl+Alt+Shift+F24").unwrap();

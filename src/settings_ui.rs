@@ -9,21 +9,21 @@ use thiserror::Error;
 use crate::autostart;
 use crate::config::{self, AppConfig, Config, ConfigError, Edge, FieldError, Monitor};
 use crate::geometry::Screen;
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Hotkey, ALT};
 use crate::ipc::{self, IpcError};
+use crate::platform;
 use crate::recorder::{Outcome, RecordingProcess};
-use crate::win;
 
 #[derive(Debug, Error)]
 pub enum SettingsError {
     #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error("cannot read the Start with Windows setting: {0}")]
-    Registry(#[from] windows::core::Error),
+    #[error("cannot read the {label} setting: {0}", label = autostart::LABEL)]
+    Autostart(#[from] autostart::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("cannot list the monitors: {0}")]
-    Screens(windows::core::Error),
+    Screens(platform::Error),
     #[error("cannot record keys: {0}")]
     Record(String),
     #[error("the built-in window icon is broken: {0}")]
@@ -62,7 +62,7 @@ pub fn run() -> Result<(), SettingsError> {
     let exe = std::env::current_exe()?;
     let autostart_value = upgrade_autostart(&exe)?;
     let errors = config::validate(&config, config::exe_exists).err().unwrap_or_default();
-    let screens = win::screens().map_err(SettingsError::Screens)?;
+    let screens = platform::screens().map_err(SettingsError::Screens)?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Airquake settings")
@@ -247,7 +247,7 @@ impl SettingsApp {
                         app.exe = PathBuf::from(text);
                     }
                     if ui.button("Browse...").clicked() {
-                        if let Some(picked) = rfd::FileDialog::new().add_filter("Programs", &["exe"]).pick_file() {
+                        if let Some(picked) = pick_program() {
                             app.exe = picked;
                         }
                     }
@@ -276,9 +276,9 @@ impl SettingsApp {
                     record_clicked = ui.button(label).clicked();
                 });
                 let hint = if listening.is_some() {
-                    "Press the keys now, e.g. Ctrl+Alt+`. Esc cancels."
+                    format!("Press the keys now, e.g. Ctrl+{ALT}+`. Esc cancels.")
                 } else {
-                    "Click Record and press the keys, or type them, e.g. Ctrl+Alt+Backquote"
+                    format!("Click Record and press the keys, or type them, e.g. Ctrl+{ALT}+Backquote")
                 };
                 ui.small(hint);
                 field_error(ui, &errors, index, "hotkey");
@@ -328,17 +328,20 @@ impl SettingsApp {
             ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
             ui.end_row();
 
-            ui.label("");
-            ui.checkbox(&mut app.always_on_top, "Always on top while shown");
-            ui.end_row();
+            // macOS lets no program change another program's window level, Dock icon or title bar
+            if cfg!(windows) {
+                ui.label("");
+                ui.checkbox(&mut app.always_on_top, "Always on top while shown");
+                ui.end_row();
 
-            ui.label("");
-            ui.checkbox(&mut app.hide_from_taskbar, "Hide from taskbar");
-            ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut app.hide_from_taskbar, "Hide from taskbar");
+                ui.end_row();
 
-            ui.label("");
-            ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
-            ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
+                ui.end_row();
+            }
         });
         if record_clicked {
             self.toggle_recording(index);
@@ -349,11 +352,11 @@ impl SettingsApp {
         ui.horizontal(|ui| {
             let expected = autostart::run_command(&self.exe);
             let mut enabled = self.autostart_value.as_deref() == Some(expected.as_str());
-            if ui.checkbox(&mut enabled, "Start with Windows").changed() {
+            if ui.checkbox(&mut enabled, autostart::LABEL).changed() {
                 self.set_autostart(enabled, &expected);
             }
             if let Some(other) = self.autostart_value.as_deref().filter(|v| *v != expected) {
-                ui.colored_label(ui.visuals().warn_fg_color, format!("Start with Windows points to {other}"));
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{} points to {other}", autostart::LABEL));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Save").clicked() {
@@ -380,7 +383,7 @@ impl SettingsApp {
         };
         match changed.and_then(|()| autostart::current(autostart::VALUE_NAME)) {
             Ok(value) => self.autostart_value = value,
-            Err(e) => self.status = Status::Error(format!("Start with Windows - {e}")),
+            Err(e) => self.status = Status::Error(format!("{} - {e}", autostart::LABEL)),
         }
     }
 
@@ -444,7 +447,17 @@ fn merge_external(local: &Config, base: &Config, disk: &Config) -> Config {
     merged
 }
 
-fn upgrade_autostart(exe: &std::path::Path) -> windows::core::Result<Option<String>> {
+#[cfg(windows)]
+fn pick_program() -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter("Programs", &["exe"]).pick_file()
+}
+
+#[cfg(target_os = "macos")]
+fn pick_program() -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter("Applications", &["app"]).set_directory("/Applications").pick_file()
+}
+
+fn upgrade_autostart(exe: &std::path::Path) -> Result<Option<String>, autostart::Error> {
     let value = autostart::current(autostart::VALUE_NAME)?;
     match value {
         Some(command) if autostart::is_legacy_command(&command, exe) => {
@@ -545,6 +558,6 @@ mod tests {
         app.hotkey = "alt + ctrl + `".into();
         let mut config = Config { apps: vec![app] };
         normalize_hotkeys(&mut config);
-        assert_eq!(config.apps[0].hotkey, "Ctrl+Alt+Backquote");
+        assert_eq!(config.apps[0].hotkey, format!("Ctrl+{ALT}+Backquote"));
     }
 }

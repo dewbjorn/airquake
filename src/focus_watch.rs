@@ -21,10 +21,6 @@ pub enum FocusError {
     MoveSizeHookFailed,
 }
 
-pub fn should_hide(app_pid: u32, foreground_pid: u32, hide_on_focus_loss: bool) -> bool {
-    hide_on_focus_loss && foreground_pid != 0 && foreground_pid != app_pid
-}
-
 pub struct FocusHook(HWINEVENTHOOK);
 
 impl FocusHook {
@@ -116,29 +112,4 @@ unsafe extern "system" fn on_foreground(
     let target = HWND(TARGET.load(Ordering::Relaxed) as *mut c_void);
     PostMessageW(Some(target), ipc::WM_APP_FOREGROUND, WPARAM(0), LPARAM(hwnd.0 as isize))
         .expect("post foreground change to main window");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hides_when_another_process_takes_focus() {
-        assert!(should_hide(10, 20, true));
-    }
-
-    #[test]
-    fn own_dialogs_do_not_hide() {
-        assert!(!should_hide(10, 10, true));
-    }
-
-    #[test]
-    fn disabled_never_hides() {
-        assert!(!should_hide(10, 20, false));
-    }
-
-    #[test]
-    fn no_foreground_window_does_not_hide() {
-        assert!(!should_hide(10, 0, true));
-    }
 }

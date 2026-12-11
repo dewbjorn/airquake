@@ -8,6 +8,8 @@ pub struct Rect {
     pub height: i32,
 }
 
+// only Windows pads and clips windows; macOS has no API to do that to another program
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Insets {
     pub left: i32,
@@ -78,6 +80,11 @@ pub fn screen_for_rect(rect: Rect, screens: &[Screen]) -> Option<Screen> {
 pub fn shown_rect(work: Rect, width_pct: u32, height_pct: u32, edge: Edge) -> Rect {
     let width = (i64::from(work.width) * i64::from(width_pct) / 100) as i32;
     let height = (i64::from(work.height) * i64::from(height_pct) / 100) as i32;
+    anchored(work, width, height, edge)
+}
+
+/// A `width` by `height` rect against `edge` of the work area, centered along that edge.
+pub fn anchored(work: Rect, width: i32, height: i32, edge: Edge) -> Rect {
     let centered_left = work.left + (work.width - width) / 2;
     let centered_top = work.top + (work.height - height) / 2;
     let (left, top) = match edge {
@@ -100,6 +107,7 @@ pub fn hidden_rect(shown: Rect, monitor: Rect, edge: Edge) -> Rect {
 }
 
 /// The size that grows when the user drags the window's free edge.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn axis_len(rect: Rect, edge: Edge) -> i32 {
     match edge {
         Edge::Top | Edge::Bottom => rect.height,
@@ -129,6 +137,7 @@ pub fn with_axis_pos(rect: Rect, edge: Edge, pos: i32) -> Rect {
 
 /// The part of `window` that lies on `monitor`, relative to the window's top-left corner.
 /// `None` when the whole window is on the monitor and needs no clipping.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn clip_to(window: Rect, monitor: Rect) -> Option<Rect> {
     let left = window.left.max(monitor.left);
     let top = window.top.max(monitor.top);
@@ -143,6 +152,7 @@ pub fn clip_to(window: Rect, monitor: Rect) -> Option<Rect> {
     Some(Rect { left: left - window.left, top: top - window.top, width: right - left, height: bottom - top })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn with_insets(visible: Rect, insets: Insets) -> Rect {
     Rect {
         left: visible.left - insets.left,
@@ -268,6 +278,12 @@ mod tests {
         assert_eq!(hidden_rect(shown, MONITOR, Edge::Bottom), Rect { top: 1080, ..shown });
         assert_eq!(hidden_rect(shown, MONITOR, Edge::Left), Rect { left: -960, ..shown });
         assert_eq!(hidden_rect(shown, MONITOR, Edge::Right), Rect { left: 1920, ..shown });
+    }
+
+    #[test]
+    fn anchored_keeps_a_smaller_window_against_its_edge() {
+        assert_eq!(anchored(WORK, 960, 500, Edge::Bottom), Rect { left: 480, top: 540, width: 960, height: 500 });
+        assert_eq!(anchored(WORK, 900, 520, Edge::Right), Rect { left: 1020, top: 260, width: 900, height: 520 });
     }
 
     #[test]

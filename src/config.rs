@@ -121,7 +121,7 @@ impl fmt::Display for FieldError {
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    #[error("APPDATA is not set, cannot locate the config file")]
+    #[error("{} is not set, cannot locate the config file", DATA_ROOT_VAR)]
     NoAppData,
     #[error("cannot read {}: {source}", .path.display())]
     Read { path: PathBuf, source: io::Error },
@@ -139,12 +139,24 @@ fn join_errors(errors: &[FieldError]) -> String {
     errors.iter().map(FieldError::to_string).collect::<Vec<_>>().join("\n")
 }
 
+#[cfg(windows)]
+const DATA_ROOT_VAR: &str = "APPDATA";
+#[cfg(target_os = "macos")]
+const DATA_ROOT_VAR: &str = "HOME";
+
+/// Where Airquake keeps its files: `%APPDATA%\airquake` or `~/Library/Application Support/airquake`.
+pub fn data_dir() -> Result<PathBuf, ConfigError> {
+    let root = PathBuf::from(env::var_os(DATA_ROOT_VAR).ok_or(ConfigError::NoAppData)?);
+    #[cfg(target_os = "macos")]
+    let root = root.join("Library").join("Application Support");
+    Ok(root.join("airquake"))
+}
+
 pub fn config_path() -> Result<PathBuf, ConfigError> {
     if let Some(path) = env::var_os("AIRQUAKE_CONFIG") {
         return Ok(PathBuf::from(path));
     }
-    let appdata = env::var_os("APPDATA").ok_or(ConfigError::NoAppData)?;
-    Ok(PathBuf::from(appdata).join("airquake").join("config.json"))
+    Ok(data_dir()?.join("config.json"))
 }
 
 pub fn parse(text: &str) -> Result<Config, serde_json::Error> {
@@ -240,16 +252,31 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
     fs::rename(&tmp, path).map_err(write_err)
 }
 
+#[cfg(windows)]
 pub fn exe_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).map(|m| !m.is_dir()).unwrap_or(false)
+}
+
+/// A program file, or an app bundle, which is a folder.
+#[cfg(target_os = "macos")]
+pub fn exe_exists(path: &Path) -> bool {
+    let bundle = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
+    fs::metadata(path).map(|m| m.is_file() || (bundle && m.is_dir())).unwrap_or(false)
 }
 
 pub fn same_path(a: &Path, b: &Path) -> bool {
     normalize(a) == normalize(b)
 }
 
+#[cfg(windows)]
 fn normalize(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+// macOS volumes ignore case unless formatted otherwise, which is rare for app folders
+#[cfg(target_os = "macos")]
+fn normalize(path: &Path) -> String {
+    path.to_string_lossy().trim_end_matches('/').to_lowercase()
 }
 
 #[cfg(test)]
@@ -337,6 +364,7 @@ mod tests {
         assert_eq!(errors[0].message, "same hotkey as 'A'");
     }
 
+    #[cfg(windows)]
     #[test]
     fn validate_catches_duplicate_exe() {
         let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", "c:/A.EXE", "Ctrl+B")] };
@@ -486,6 +514,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn exe_exists_accepts_app_execution_alias() {
         let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
@@ -496,9 +525,37 @@ mod tests {
         assert!(exe_exists(&alias));
     }
 
+    #[cfg(windows)]
     #[test]
     fn same_path_ignores_case_and_slashes() {
         assert!(same_path(Path::new(r"C:\Apps\X.exe"), Path::new("c:/apps/x.EXE")));
         assert!(!same_path(Path::new(r"C:\Apps\X.exe"), Path::new(r"C:\Apps\Y.exe")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn same_path_ignores_case_and_a_trailing_slash() {
+        assert!(same_path(Path::new("/Applications/Ghostty.app/"), Path::new("/applications/ghostty.app")));
+        assert!(!same_path(Path::new("/Applications/Ghostty.app"), Path::new("/Applications/Kitty.app")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn validate_catches_duplicate_app() {
+        let config = Config { apps: vec![sample("A", "/Applications/A.app", "Ctrl+A"), sample("B", "/applications/a.app/", "Ctrl+B")] };
+        let errors = validate(&config, all_exist).unwrap_err();
+        assert_eq!((errors[0].app_index, errors[0].field), (1, "exe"));
+        assert_eq!(errors[0].message, "same program as 'A'");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn app_bundles_count_as_programs() {
+        let dir = temp_dir("bundle");
+        let bundle = dir.join("X.app");
+        fs::create_dir_all(&bundle).unwrap();
+        assert!(exe_exists(&bundle));
+        assert!(!exe_exists(&dir));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

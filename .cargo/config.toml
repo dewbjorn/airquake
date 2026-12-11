@@ -1,2 +1,1 @@
-[build]
-target = "x86_64-pc-windows-gnu"
+# Windows builds cross-compile from WSL: cargo build --target x86_64-pc-windows-gnu
