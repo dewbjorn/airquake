@@ -52,11 +52,11 @@ function Has-Region([IntPtr]$hwnd) {
     [void][W]::DeleteObject($rgn)
     $kind -ne 0
 }
-function Write-Config([string]$edge, [string]$monitor = '"mouse"') {
+function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hideTitleBar = 'false') {
     @"
 { "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
   "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150,
-  "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor } ] }
+  "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor, "hide_title_bar": $hideTitleBar } ] }
 "@ | Set-Content -Path $config -Encoding UTF8
 }
 function Find-Settings { [W]::FindWindowW([NullString]::Value, 'Airquake settings') }
@@ -162,6 +162,23 @@ try {
         Check "$edge placement (got $($r.Left),$($r.Top),$($r.Right),$($r.Bottom))" $ok
         Check "$edge leaves no clip region after the slide" (-not (Has-Region $hwnd))
     }
+
+    for ($i = 0; $i -lt 2 -and [W]::IsWindowVisible($hwnd); $i++) { Press-Hotkey; Start-Sleep -Milliseconds 800 }
+    Write-Config 'top' '"mouse"' 'true'
+    [void][W]::PostMessageW($main, 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    Press-Hotkey
+    Start-Sleep -Milliseconds 800
+    [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+    $placed = [Math]::Abs($r.Top - $work.Top) -le 2 -and [Math]::Abs($r.Left - $wantL) -le 2 -and
+        [Math]::Abs(($r.Right - $r.Left) - $wantW) -le 2 -and [Math]::Abs(($r.Bottom - $r.Top) - $wantH) -le 2
+    Check "no title bar placement (got $($r.Left),$($r.Top),$($r.Right),$($r.Bottom))" $placed
+    Drag ($r.Left + [Math]::Floor(($r.Right - $r.Left) / 2)) ($r.Bottom + 3) 150
+    [void][W]::SetCursorPos($pt.X, $pt.Y)
+    Start-Sleep -Milliseconds 500
+    $heightBefore = $r.Bottom - $r.Top
+    [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+    Check "no title bar window still resizes (height $heightBefore -> $($r.Bottom - $r.Top))" (($r.Bottom - $r.Top) -gt $heightBefore + 50)
 
     $again = Start-Process -FilePath $Exe -PassThru
     $again.WaitForExit(5000) | Out-Null

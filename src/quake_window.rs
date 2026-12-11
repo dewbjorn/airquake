@@ -189,7 +189,14 @@ impl QuakeWindow {
             Phase::Hidden => {
                 let current = unsafe { GetWindowLongPtrW(self.hwnd, GWL_STYLE) };
                 set_style(self.hwnd, chrome_style(current, self.style, cfg.hide_title_bar))?;
-                let insets = shown_insets(self.insets, cfg.hide_title_bar);
+                let insets = if cfg.hide_title_bar {
+                    // without the caption the top becomes a resize border too, so the insets change
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+                    unsafe { SetWindowPos(self.hwnd, None, 0, 0, 0, 0, flags)? };
+                    win::frame_insets(self.hwnd)?
+                } else {
+                    self.insets
+                };
                 let visible = geometry::shown_rect(screen.work, cfg.width_pct, cfg.height_pct, cfg.slide_from);
                 self.edge = cfg.slide_from;
                 self.monitor = screen.monitor;
@@ -386,20 +393,12 @@ fn restore(saved: &Saved) -> windows::core::Result<()> {
     Ok(())
 }
 
-// only the chrome bits move; the rest (WS_VISIBLE, WS_MAXIMIZE, ...) must stay as the window has them now
+// only the chrome bits move; the rest (WS_VISIBLE, WS_MAXIMIZE, ...) must stay as the window has them now.
+// Hiding the title bar keeps the resize border, so the window can still be resized.
 fn chrome_style(current: isize, original: isize, hide_title_bar: bool) -> isize {
     let chrome = (WS_CAPTION | WS_THICKFRAME).0 as isize;
-    let wanted = if hide_title_bar { 0 } else { original & chrome };
-    (current & !chrome) | wanted
-}
-
-// the measured insets are invisible resize borders, which go away with WS_THICKFRAME
-fn shown_insets(measured: Insets, hide_title_bar: bool) -> Insets {
-    if hide_title_bar {
-        Insets::default()
-    } else {
-        measured
-    }
+    let kept = if hide_title_bar { WS_THICKFRAME.0 as isize } else { chrome };
+    (current & !chrome) | (original & kept)
 }
 
 fn set_style(hwnd: HWND, style: isize) -> windows::core::Result<()> {
@@ -451,11 +450,18 @@ mod tests {
     }
 
     #[test]
-    fn chrome_style_strips_title_bar_and_resize_border_only() {
+    fn chrome_style_strips_only_the_title_bar() {
         let current = (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN).0 as isize;
         let stripped = chrome_style(current, current, true);
-        assert_eq!(stripped & (WS_CAPTION | WS_THICKFRAME).0 as isize, 0);
+        assert_eq!(stripped & WS_CAPTION.0 as isize, 0);
+        assert_eq!(stripped & WS_THICKFRAME.0 as isize, WS_THICKFRAME.0 as isize);
         assert_eq!(stripped & WS_CLIPCHILDREN.0 as isize, WS_CLIPCHILDREN.0 as isize);
+    }
+
+    #[test]
+    fn chrome_style_does_not_add_a_resize_border_the_app_never_had() {
+        let original = (WS_OVERLAPPEDWINDOW.0 & !WS_THICKFRAME.0) as isize;
+        assert_eq!(chrome_style(original, original, true) & WS_THICKFRAME.0 as isize, 0);
     }
 
     #[test]
@@ -471,13 +477,6 @@ mod tests {
         let hidden_now = WS_OVERLAPPEDWINDOW.0 as isize;
         assert_eq!(chrome_style(hidden_now, original, false), hidden_now);
         assert_eq!(chrome_style(hidden_now, original, true) & (WS_VISIBLE | WS_MAXIMIZE).0 as isize, 0);
-    }
-
-    #[test]
-    fn frameless_window_has_no_insets() {
-        let measured = Insets { left: 7, top: 0, right: 7, bottom: 7 };
-        assert_eq!(shown_insets(measured, true), Insets::default());
-        assert_eq!(shown_insets(measured, false), measured);
     }
 
     fn screen(number: u32) -> Screen {
