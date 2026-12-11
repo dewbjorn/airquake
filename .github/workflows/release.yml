@@ -25,7 +25,11 @@ jobs:
             exit 1
           fi
 
-      - run: rustup target add x86_64-pc-windows-gnu
+      # embed-resource picks rc.exe when the build script runs on an MSVC host,
+      # and its .lib output can't be linked by mingw, so the host must be GNU too
+      - run: rustup default stable-x86_64-pc-windows-gnu
+
+      - run: windres --version
 
       - run: cargo test --locked
 
