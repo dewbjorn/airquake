@@ -301,11 +301,19 @@ impl QuakeWindow {
     }
 }
 
-/// The config after the user moved the window to `screen`. Apps that follow the mouse keep doing so.
-pub fn followed_config(cfg: &AppConfig, screen: &Screen) -> AppConfig {
+/// The config after the user moved the window to `screen`, and, when `resized`, dragged its free
+/// edge to make it `visible`. Apps that follow the mouse keep doing so. Only the slide axis size is
+/// taken, the other one is not resizable from the free edge.
+pub fn followed_config(cfg: &AppConfig, screen: &Screen, visible: Rect, resized: bool) -> AppConfig {
     let mut next = cfg.clone();
     if let Monitor::Number(_) = cfg.monitor {
         next.monitor = Monitor::Number(screen.number);
+    }
+    if resized {
+        match cfg.slide_from {
+            Edge::Top | Edge::Bottom => next.height_pct = geometry::size_pct(visible.height, screen.work.height),
+            Edge::Left | Edge::Right => next.width_pct = geometry::size_pct(visible.width, screen.work.width),
+        }
     }
     next
 }
@@ -477,17 +485,38 @@ mod tests {
         Screen { number, monitor, work: Rect { height: 1040, ..monitor }, primary: number == 1 }
     }
 
+    const VISIBLE: Rect = Rect { left: 0, top: 0, width: 960, height: 832 };
+
     #[test]
     fn followed_config_moves_a_pinned_app_to_the_new_monitor() {
         let cfg = AppConfig { monitor: Monitor::Number(1), ..AppConfig::template() };
-        assert_eq!(followed_config(&cfg, &screen(2)), AppConfig { monitor: Monitor::Number(2), ..cfg.clone() });
-        assert_eq!(followed_config(&cfg, &screen(1)), cfg);
+        assert_eq!(followed_config(&cfg, &screen(2), VISIBLE, false), AppConfig { monitor: Monitor::Number(2), ..cfg.clone() });
+        assert_eq!(followed_config(&cfg, &screen(1), VISIBLE, false), cfg);
     }
 
     #[test]
     fn followed_config_keeps_following_the_mouse() {
         let cfg = AppConfig { monitor: Monitor::Mouse, ..AppConfig::template() };
-        assert_eq!(followed_config(&cfg, &screen(2)), cfg);
+        assert_eq!(followed_config(&cfg, &screen(2), VISIBLE, false), cfg);
+    }
+
+    #[test]
+    fn followed_config_ignores_the_size_unless_the_user_resized() {
+        let cfg = AppConfig { width_pct: 100, height_pct: 40, ..AppConfig::template() };
+        assert_eq!(followed_config(&cfg, &screen(1), VISIBLE, false), cfg);
+    }
+
+    #[test]
+    fn followed_config_takes_the_slide_axis_size_of_a_resize() {
+        let base = AppConfig { width_pct: 100, height_pct: 40, ..AppConfig::template() };
+        let top = AppConfig { slide_from: Edge::Top, ..base.clone() };
+        let bottom = AppConfig { slide_from: Edge::Bottom, ..base.clone() };
+        let left = AppConfig { slide_from: Edge::Left, ..base.clone() };
+        let right = AppConfig { slide_from: Edge::Right, ..base };
+        assert_eq!(followed_config(&top, &screen(1), VISIBLE, true), AppConfig { height_pct: 80, ..top.clone() });
+        assert_eq!(followed_config(&bottom, &screen(1), VISIBLE, true), AppConfig { height_pct: 80, ..bottom.clone() });
+        assert_eq!(followed_config(&left, &screen(1), VISIBLE, true), AppConfig { width_pct: 50, ..left.clone() });
+        assert_eq!(followed_config(&right, &screen(1), VISIBLE, true), AppConfig { width_pct: 50, ..right.clone() });
     }
 
     #[test]

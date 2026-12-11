@@ -15,13 +15,13 @@ use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, InSendMessage, KillTimer, PostMessageW,
     GetForegroundWindow, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TranslateMessage,
-    MSG, WINDOW_EX_STYLE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    EVENT_SYSTEM_MOVESIZESTART, MSG, WINDOW_EX_STYLE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
     WS_OVERLAPPED,
 };
 
 use crate::config::{self, AppConfig, Config, ConfigError, Monitor};
-use crate::geometry::{self, Screen};
-use crate::focus_watch::{self, FocusError, FocusHook};
+use crate::geometry::{self, Rect, Screen};
+use crate::focus_watch::{self, FocusError, FocusHook, MoveSizeHook};
 use crate::hotkey::{self, Hotkey};
 use crate::ipc::{self, IpcError};
 use crate::quake_window::{self, PhaseKind, QuakeError, QuakeWindow, ToggleAction};
@@ -67,6 +67,7 @@ struct Managed {
     window: Option<QuakeWindow>,
     pending: Option<PendingLaunch>,
     return_to: Option<HWND>,
+    drag_start: Option<Rect>,
 }
 
 struct App {
@@ -126,6 +127,7 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     let taskbar: ITaskbarList = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)? };
     unsafe { taskbar.HrInit()? };
     let _focus = FocusHook::install(hwnd)?;
+    let _move_size = MoveSizeHook::install(hwnd)?;
     install_panic_hook();
     let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None };
     app.apply(cfg);
@@ -203,6 +205,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::Foreground(hwnd) => app.on_foreground(hwnd),
             Event::Tray(lparam) => app.on_tray(lparam),
             Event::OpenSettings => app.on_open_settings(),
+            Event::MoveSize { started, hwnd } => app.on_move_size(started, hwnd),
             Event::TaskbarCreated => {
                 if let Err(e) = app.tray.readd() {
                     win::error_box("Airquake", &format!("could not re-add the tray icon: {e}"));
@@ -225,6 +228,7 @@ enum Event {
     Foreground(HWND),
     Tray(LPARAM),
     OpenSettings,
+    MoveSize { started: bool, hwnd: HWND },
     TaskbarCreated,
     Dispatch,
 }
@@ -243,6 +247,10 @@ fn route(msg: &MSG, main: HWND) -> Event {
         ipc::WM_APP_TRAY => Event::Tray(msg.lParam),
         ipc::WM_APP_TASKBAR_CREATED => Event::TaskbarCreated,
         ipc::WM_APP_OPEN_SETTINGS => Event::OpenSettings,
+        ipc::WM_APP_MOVE_SIZE => Event::MoveSize {
+            started: msg.wParam.0 as u32 == EVENT_SYSTEM_MOVESIZESTART,
+            hwnd: HWND(msg.lParam.0 as *mut c_void),
+        },
         _ => Event::Dispatch,
     }
 }
@@ -267,9 +275,10 @@ fn screen_for(monitor: Monitor) -> windows::core::Result<(Screen, Option<String>
     Ok((screen, warning))
 }
 
-/// Before a slide out: start it from where the window is now, and save the monitor it was
-/// moved to for apps pinned to one.
-fn follow_window(m: &mut Managed, config_path: &Path) -> Result<(), ActionError> {
+/// After a drag, or before a slide out: take where the window is now as its shown place and save
+/// what the user changed. `drag_start` is where a drag began; only then can a size change be the
+/// user's, since apps such as terminals adjust their own size to whole rows.
+fn follow_window(m: &mut Managed, config_path: &Path, drag_start: Option<Rect>) -> Result<(), ActionError> {
     let Some(window) = &mut m.window else { return Ok(()) };
     if window.kind() != PhaseKind::Shown {
         return Ok(());
@@ -279,7 +288,9 @@ fn follow_window(m: &mut Managed, config_path: &Path) -> Result<(), ActionError>
         return Ok(());
     };
     window.rebase(screen)?;
-    let next = quake_window::followed_config(&m.cfg, &screen);
+    let edge = m.cfg.slide_from;
+    let resized = drag_start.is_some_and(|start| geometry::axis_len(start, edge) != geometry::axis_len(visible, edge));
+    let next = quake_window::followed_config(&m.cfg, &screen, visible, resized);
     if next != m.cfg {
         config::update_app(config_path, &m.cfg.exe, |app| {
             app.monitor = next.monitor;
@@ -329,7 +340,7 @@ impl App {
                     false
                 }
             };
-            let mut managed = Managed { cfg: app_cfg, registered, window, pending, return_to: None };
+            let mut managed = Managed { cfg: app_cfg, registered, window, pending, return_to: None, drag_start: None };
             if managed.window.is_none() && managed.pending.is_none() {
                 self.attach_existing(&mut managed);
             }
@@ -404,7 +415,7 @@ impl App {
                 }
             }
             ToggleAction::Hide => {
-                if let Err(e) = follow_window(m, &self.config_path) {
+                if let Err(e) = follow_window(m, &self.config_path, None) {
                     warning = Some((m.cfg.name.clone(), format!("could not keep the window's new place: {e}")));
                 }
                 if let Some(window) = &mut m.window {
@@ -506,7 +517,7 @@ impl App {
             if !visible || !focus_watch::should_hide(window.pid(), foreground_pid, m.cfg.hide_on_focus_loss) {
                 continue;
             }
-            if let Err(e) = follow_window(m, &self.config_path) {
+            if let Err(e) = follow_window(m, &self.config_path, None) {
                 problems.push((m.cfg.name.clone(), format!("could not keep the window's new place: {e}")));
             }
             if let Some(window) = &mut m.window {
@@ -520,6 +531,30 @@ impl App {
         }
         if let Err(e) = start_timer(self.hwnd, ANIM_TIMER, 10) {
             self.report("timer", &e.to_string());
+        }
+    }
+
+    fn on_move_size(&mut self, started: bool, hwnd: HWND) {
+        let Some(m) = self.apps.iter_mut().find(|m| m.window.as_ref().is_some_and(|w| w.hwnd() == hwnd)) else {
+            return;
+        };
+        let result = match (started, &m.window) {
+            (true, Some(window)) => match window.visible_rect() {
+                Ok(rect) => {
+                    m.drag_start = Some(rect);
+                    Ok(())
+                }
+                Err(e) => Err(ActionError::from(e)),
+            },
+            (true, None) => Ok(()),
+            (false, _) => {
+                let start = m.drag_start.take();
+                follow_window(m, &self.config_path, start)
+            }
+        };
+        if let Err(e) = result {
+            let name = m.cfg.name.clone();
+            self.report(&name, &format!("could not keep the window's new size or place: {e}"));
         }
     }
 
@@ -623,6 +658,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZEEND;
 
     fn msg(hwnd: HWND, message: u32, wparam: usize) -> MSG {
         MSG { hwnd, message, wParam: WPARAM(wparam), ..Default::default() }
@@ -657,6 +693,18 @@ mod tests {
         let other = HWND(2 as *mut c_void);
         assert_eq!(route(&msg(main, ipc::WM_APP_OPEN_SETTINGS, 0), main), Event::OpenSettings);
         assert_eq!(route(&msg(other, ipc::WM_APP_OPEN_SETTINGS, 0), main), Event::Dispatch);
+    }
+
+    #[test]
+    fn move_size_events_carry_the_window_and_whether_the_drag_started() {
+        let main = HWND(1 as *mut c_void);
+        let window = HWND(7 as *mut c_void);
+        let mut start = msg(main, ipc::WM_APP_MOVE_SIZE, EVENT_SYSTEM_MOVESIZESTART as usize);
+        start.lParam = LPARAM(7);
+        assert_eq!(route(&start, main), Event::MoveSize { started: true, hwnd: window });
+        let mut end = msg(main, ipc::WM_APP_MOVE_SIZE, EVENT_SYSTEM_MOVESIZEEND as usize);
+        end.lParam = LPARAM(7);
+        assert_eq!(route(&end, main), Event::MoveSize { started: false, hwnd: window });
     }
 
     #[test]

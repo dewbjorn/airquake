@@ -21,6 +21,8 @@ public static class W {
     [DllImport("user32.dll")] public static extern int GetWindowRgn(IntPtr hwnd, IntPtr region);
     [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
     [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr o);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
 }
 '@
 
@@ -63,6 +65,17 @@ function Move-To-Next-Monitor([byte]$arrow) {
     [W]::keybd_event($arrow, 0, 1, [UIntPtr]::Zero)
     [W]::keybd_event($arrow, 0, 3, [UIntPtr]::Zero)
     foreach ($vk in 0x10, 0x5B) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
+}
+function Drag([int]$x, [int]$y, [int]$dy) {
+    [void][W]::SetCursorPos($x, $y)
+    Start-Sleep -Milliseconds 200
+    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    for ($step = 1; $step -le 10; $step++) {
+        Start-Sleep -Milliseconds 30
+        [void][W]::SetCursorPos($x, $y + [Math]::Floor($dy * $step / 10))
+    }
+    Start-Sleep -Milliseconds 200
+    [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
 function Press-Hotkey {
     foreach ($vk in 0x11, 0x12, 0x79) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
@@ -107,6 +120,18 @@ try {
     Check "left centered (got $($r.Left), want $wantL)" ([Math]::Abs($r.Left - $wantL) -le 2)
     Check "width 50% (got $($r.Right - $r.Left), want $wantW)" ([Math]::Abs(($r.Right - $r.Left) - $wantW) -le 2)
     Check "height 50% (got $($r.Bottom - $r.Top), want $wantH)" ([Math]::Abs(($r.Bottom - $r.Top) - $wantH) -le 2)
+
+    # the invisible resize border sits just below the visible bottom edge
+    Drag ($r.Left + [Math]::Floor(($r.Right - $r.Left) / 2)) ($r.Bottom + 3) 150
+    [void][W]::SetCursorPos($pt.X, $pt.Y)
+    Start-Sleep -Milliseconds 500
+    $heightBefore = $r.Bottom - $r.Top
+    [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+    $after = $r.Bottom - $r.Top
+    Check "dragging the bottom edge made it taller (height $heightBefore -> $after)" ($after -gt $heightBefore + 50)
+    $wantPct = [Math]::Floor(($after * 100 + [Math]::Floor($wh / 2)) / $wh)
+    $savedPct = (Get-Content -Raw $config | ConvertFrom-Json).apps[0].height_pct
+    Check "resized height saved to config (got $savedPct, want $wantPct)" ($savedPct -eq $wantPct)
 
     Press-Hotkey
     Start-Sleep -Milliseconds 800

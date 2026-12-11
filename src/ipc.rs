@@ -11,6 +11,7 @@ pub const WM_APP_FOREGROUND: u32 = WM_APP + 2;
 pub const WM_APP_TRAY: u32 = WM_APP + 3;
 pub const WM_APP_TASKBAR_CREATED: u32 = WM_APP + 4;
 pub const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 5;
+pub const WM_APP_MOVE_SIZE: u32 = WM_APP + 6;
 
 #[derive(Debug, Error)]
 pub enum IpcError {

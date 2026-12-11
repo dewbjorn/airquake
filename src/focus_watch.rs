@@ -5,7 +5,8 @@ use thiserror::Error;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    PostMessageW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS,
 };
 
 use crate::ipc;
@@ -16,6 +17,8 @@ static TARGET: AtomicIsize = AtomicIsize::new(0);
 pub enum FocusError {
     #[error("could not watch focus changes (SetWinEventHook failed)")]
     HookFailed,
+    #[error("could not watch windows being moved or resized (SetWinEventHook failed)")]
+    MoveSizeHookFailed,
 }
 
 pub fn should_hide(app_pid: u32, foreground_pid: u32, hide_on_focus_loss: bool) -> bool {
@@ -43,6 +46,53 @@ impl FocusHook {
         }
         Ok(FocusHook(hook))
     }
+}
+
+/// Reports the start and end of a user's drag to move or resize a window, so a resize can be told
+/// apart from an app adjusting its own size.
+pub struct MoveSizeHook(HWINEVENTHOOK);
+
+impl MoveSizeHook {
+    pub fn install(target: HWND) -> Result<MoveSizeHook, FocusError> {
+        TARGET.store(target.0 as isize, Ordering::Relaxed);
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_MOVESIZESTART,
+                EVENT_SYSTEM_MOVESIZEEND,
+                None,
+                Some(on_move_size),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_invalid() {
+            return Err(FocusError::MoveSizeHookFailed);
+        }
+        Ok(MoveSizeHook(hook))
+    }
+}
+
+impl Drop for MoveSizeHook {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWinEvent(self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn on_move_size(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let target = HWND(TARGET.load(Ordering::Relaxed) as *mut c_void);
+    PostMessageW(Some(target), ipc::WM_APP_MOVE_SIZE, WPARAM(event as usize), LPARAM(hwnd.0 as isize))
+        .expect("post move or resize to main window");
 }
 
 impl Drop for FocusHook {

@@ -99,6 +99,20 @@ pub fn hidden_rect(shown: Rect, monitor: Rect, edge: Edge) -> Rect {
     }
 }
 
+/// The size that grows when the user drags the window's free edge.
+pub fn axis_len(rect: Rect, edge: Edge) -> i32 {
+    match edge {
+        Edge::Top | Edge::Bottom => rect.height,
+        Edge::Left | Edge::Right => rect.width,
+    }
+}
+
+/// `len` as a percentage of `total`, rounded and kept within the 10-100% the config allows.
+pub fn size_pct(len: i32, total: i32) -> u32 {
+    let pct = (i64::from(len) * 100 + i64::from(total) / 2) / i64::from(total);
+    pct.clamp(10, 100) as u32
+}
+
 pub fn axis_pos(rect: Rect, edge: Edge) -> i32 {
     match edge {
         Edge::Top | Edge::Bottom => rect.top,
@@ -264,6 +278,32 @@ mod tests {
         assert_eq!(axis_pos(r, Edge::Left), 10);
         assert_eq!(with_axis_pos(r, Edge::Right, 99), Rect { left: 99, ..r });
         assert_eq!(with_axis_pos(r, Edge::Top, 99), Rect { top: 99, ..r });
+    }
+
+    #[test]
+    fn axis_len_is_height_for_top_and_bottom_and_width_for_the_sides() {
+        let r = Rect { left: 0, top: 0, width: 30, height: 40 };
+        assert_eq!(axis_len(r, Edge::Top), 40);
+        assert_eq!(axis_len(r, Edge::Bottom), 40);
+        assert_eq!(axis_len(r, Edge::Left), 30);
+        assert_eq!(axis_len(r, Edge::Right), 30);
+    }
+
+    #[test]
+    fn size_pct_rounds_and_stays_in_range() {
+        assert_eq!(size_pct(520, 1040), 50);
+        assert_eq!(size_pct(343, 1040), 33);
+        assert_eq!(size_pct(836, 1040), 80);
+        assert_eq!(size_pct(5, 1040), 10);
+        assert_eq!(size_pct(1200, 1040), 100);
+    }
+
+    #[test]
+    fn size_pct_inverts_shown_rect() {
+        for pct in 10..=100 {
+            let shown = shown_rect(WORK, 100, pct, Edge::Top);
+            assert_eq!(size_pct(shown.height, WORK.height), pct);
+        }
     }
 
     #[test]
