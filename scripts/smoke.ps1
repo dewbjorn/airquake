@@ -161,6 +161,26 @@ try {
     Start-Sleep -Milliseconds 800
     Check 'visible after third press' ([W]::IsWindowVisible($hwnd))
 
+    $other = Start-Process charmap -PassThru
+    try {
+        $otherHwnd = [IntPtr]::Zero
+        for ($i = 0; $i -lt 50 -and $otherHwnd -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $other.Refresh(); $otherHwnd = $other.MainWindowHandle }
+        Start-Sleep -Milliseconds 500
+        Check 'another window took focus while shown' ([W]::GetForegroundWindow() -eq $otherHwnd)
+        Press-Hotkey
+        Start-Sleep -Milliseconds 500
+        Check 'hotkey focuses the shown window' ([W]::GetForegroundWindow() -eq $hwnd)
+        Press-Hotkey
+        Start-Sleep -Milliseconds 800
+        Check 'hidden after focusing and pressing again' (-not [W]::IsWindowVisible($hwnd))
+        Check 'focus returned to the window used last, not the first one' ([W]::GetForegroundWindow() -eq $otherHwnd)
+    } finally {
+        Stop-Process -Id $other.Id -ErrorAction SilentlyContinue
+    }
+    Press-Hotkey
+    Start-Sleep -Milliseconds 800
+    Check 'visible again' ([W]::IsWindowVisible($hwnd))
+
     # PowerShell passes $null to a string parameter as "", which would match only untitled windows
     $main = [W]::FindWindowW('airquake.main', [NullString]::Value)
     foreach ($edge in 'bottom', 'left', 'right') {

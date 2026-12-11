@@ -425,7 +425,13 @@ impl App {
                     quake_window::return_focus(target)?;
                 }
             }
-            ToggleAction::Focus => window.focus()?,
+            ToggleAction::Focus => {
+                // the window the user moved to while this one stayed shown is the one to go back to
+                if let Some(target) = quake_window::focus_target(foreground, Some(window.hwnd())) {
+                    m.return_to = Some(target);
+                }
+                window.focus()?;
+            }
         }
         if let Some((name, text)) = warning {
             self.report(&name, &text);
