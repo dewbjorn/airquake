@@ -20,6 +20,7 @@ fn main() {
         [] => app::run(app::Startup::OpenSettings).map_err(|e| e.to_string()),
         [flag] if flag == "--background" => app::run(app::Startup::Background).map_err(|e| e.to_string()),
         [flag] if flag == "--settings" => settings_ui::run().map_err(|e| e.to_string()),
+        [flag] if flag == recorder::HELPER_ARG => recorder::run_helper(),
         _ => Err(format!("unknown arguments: {}", args.join(" "))),
     };
     if let Err(message) = result {

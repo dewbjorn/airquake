@@ -237,15 +237,33 @@ try {
             $_.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
         }
     }
-    # the keyboard hook ignores keys sent from another process, so this checks the Record button
-    # only; recorder::tests::hook_records_real_key_presses covers the hook itself
+    function Wait-Value([string]$value) {
+        for ($i = 0; $i -lt 30; $i++) {
+            $values = @(Edit-Values)
+            if ($values -contains $value) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $values
+    }
+    # recorded keys go to the window in front, and the second launch may not have brought it there
+    ([System.Windows.Automation.AutomationElement]::FromHandle($settings)).SetFocus()
     Click-Element (Find-Named 'System Information')
     Click-Element (Find-Named 'Record')
-    $values = @(Edit-Values)
+    $values = @(Wait-Value '...')
     Check "Record listens for keys (fields: $($values -join ', '))" ($values -contains '...' -and $values -notcontains 'Ctrl+Alt+F10')
     Click-Element (Find-Named 'Cancel')
     $values = @(Edit-Values)
     Check "Cancel keeps the hotkey (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+F10')
+    Click-Element (Find-Named 'Record')
+    [void](Wait-Value '...')
+    Check 'settings window is in front while recording' ([W]::GetForegroundWindow() -eq $settings)
+    foreach ($vk in 0x11, 0x12) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
+    $values = @(Wait-Value 'Ctrl+Alt+...')
+    Check "held modifiers show while recording (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+...')
+    [W]::keybd_event(0x7A, 0, 0, [UIntPtr]::Zero)
+    foreach ($vk in 0x7A, 0x12, 0x11) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
+    $values = @(Wait-Value 'Ctrl+Alt+F11')
+    Check "pressed keys become the hotkey (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+F11')
     [void][W]::SetCursorPos($pt.X, $pt.Y)
     Get-Process airquake -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $aq.Id } | Stop-Process
 

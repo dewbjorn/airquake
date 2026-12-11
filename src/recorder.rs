@@ -1,6 +1,9 @@
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -14,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::hotkey::{self, Hotkey, Modifiers};
 
 const ESCAPE: u16 = 0x1B;
+pub const HELPER_ARG: &str = "--record-hotkey";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -95,8 +99,7 @@ fn lock() -> MutexGuard<'static, Option<Recorder>> {
 
 /// A low-level keyboard hook that records the next hotkey. It sees the Win key and keys that
 /// are registered as hotkeys, and keeps them from Windows and other programs while recording.
-/// It runs on its own thread: Windows calls the hook through that thread's message loop, and
-/// the settings window's event loop never delivered those calls.
+/// It runs on its own thread: Windows calls the hook through that thread's message loop.
 pub struct RecordingHook {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
@@ -175,6 +178,125 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Message {
+    Held(Modifiers),
+    Done(Outcome),
+}
+
+fn write_message(out: &mut impl Write, message: Message) -> io::Result<()> {
+    match message {
+        Message::Held(m) => {
+            let bit = |on: bool| if on { '1' } else { '0' };
+            writeln!(out, "held {}{}{}{}", bit(m.ctrl), bit(m.alt), bit(m.shift), bit(m.win))?
+        }
+        Message::Done(Outcome::Recorded(hotkey)) => writeln!(out, "recorded {hotkey}")?,
+        Message::Done(Outcome::Cancelled) => writeln!(out, "cancelled")?,
+    }
+    out.flush()
+}
+
+fn parse_message(line: &str) -> Result<Message, String> {
+    if line == "cancelled" {
+        return Ok(Message::Done(Outcome::Cancelled));
+    }
+    if let Some(text) = line.strip_prefix("recorded ") {
+        let hotkey = Hotkey::parse(text).map_err(|e| format!("the recorder sent a bad hotkey '{text}': {e}"))?;
+        return Ok(Message::Done(Outcome::Recorded(hotkey)));
+    }
+    if let Some(bits) = line.strip_prefix("held ").filter(|b| b.len() == 4 && b.chars().all(|c| c == '0' || c == '1')) {
+        let on = |i: usize| bits.as_bytes()[i] == b'1';
+        return Ok(Message::Held(Modifiers { ctrl: on(0), alt: on(1), shift: on(2), win: on(3) }));
+    }
+    Err(format!("the recorder sent an unknown line '{line}'"))
+}
+
+/// The helper process: records one hotkey and reports it on stdout.
+pub fn run_helper() -> Result<(), String> {
+    let hook = RecordingHook::start().map_err(|e| format!("cannot install the keyboard hook: {e}"))?;
+    // stdin closes when the settings window goes away; without this a crashed settings window
+    // would leave the hook swallowing every key
+    std::thread::spawn(|| {
+        let _ = io::stdin().read_to_end(&mut Vec::new());
+        std::process::exit(0);
+    });
+    let mut out = io::stdout().lock();
+    let mut last_held = None;
+    loop {
+        let state = hook.state();
+        if last_held != Some(state.held) {
+            write_message(&mut out, Message::Held(state.held)).map_err(|e| e.to_string())?;
+            last_held = Some(state.held);
+        }
+        if let (true, Some(outcome)) = (state.finished, state.outcome) {
+            return write_message(&mut out, Message::Done(outcome)).map_err(|e| e.to_string());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Records a hotkey from the settings window. The hook runs in a helper process: a hook inside
+/// the settings process gets no keys while the settings window is in front.
+pub struct RecordingProcess {
+    child: Child,
+    shared: Arc<Mutex<Result<RecordingState, String>>>,
+}
+
+impl RecordingProcess {
+    pub fn start() -> io::Result<RecordingProcess> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg(HELPER_ARG)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let idle = RecordingState { held: Modifiers::default(), outcome: None, finished: false };
+        let shared = Arc::new(Mutex::new(Ok(idle)));
+        let writer = Arc::clone(&shared);
+        std::thread::spawn(move || read_messages(stdout, &writer));
+        Ok(RecordingProcess { child, shared })
+    }
+
+    pub fn state(&self) -> Result<RecordingState, String> {
+        self.shared.lock().expect("the reader thread never panics holding the lock").clone()
+    }
+}
+
+fn read_messages(stdout: impl Read, shared: &Mutex<Result<RecordingState, String>>) {
+    let set = |next: Result<RecordingState, String>| *shared.lock().expect("never poisoned") = next;
+    for line in BufReader::new(stdout).lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(e) => return set(Err(format!("cannot read from the recorder: {e}"))),
+        };
+        let current = shared.lock().expect("never poisoned").clone();
+        let Ok(mut state) = current else { return };
+        match parse_message(&line) {
+            Ok(Message::Held(held)) => state.held = held,
+            Ok(Message::Done(outcome)) => {
+                state.outcome = Some(outcome);
+                state.finished = true;
+            }
+            Err(e) => return set(Err(e)),
+        }
+        set(Ok(state));
+    }
+    let ended_early = shared.lock().expect("never poisoned").as_ref().is_ok_and(|s| !s.finished);
+    if ended_early {
+        set(Err("the recorder stopped without an answer".to_string()));
+    }
+}
+
+impl Drop for RecordingProcess {
+    fn drop(&mut self) {
+        if self.child.try_wait().expect("check the recorder").is_none() {
+            self.child.kill().expect("stop the recorder");
+        }
+        self.child.wait().expect("reap the recorder");
+    }
 }
 
 #[cfg(test)]
@@ -273,6 +395,45 @@ mod tests {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
         }
+    }
+
+    #[test]
+    fn messages_survive_the_pipe() {
+        let messages = [
+            Message::Held(Modifiers { ctrl: true, alt: false, shift: true, win: false }),
+            Message::Held(Modifiers::default()),
+            Message::Done(Outcome::Recorded(hotkey("Win+Shift+Q"))),
+            Message::Done(Outcome::Cancelled),
+        ];
+        for message in messages {
+            let mut out = Vec::new();
+            write_message(&mut out, message).unwrap();
+            let line = String::from_utf8(out).unwrap();
+            assert_eq!(parse_message(line.trim_end()), Ok(message), "{line}");
+        }
+    }
+
+    #[test]
+    fn rejects_garbled_lines() {
+        assert!(parse_message("held 10").is_err());
+        assert!(parse_message("recorded Ctrl+Nope").is_err());
+        assert!(parse_message("hello").is_err());
+    }
+
+    #[test]
+    fn a_recorder_that_dies_early_is_an_error() {
+        let shared = Mutex::new(Ok(RecordingState { held: Modifiers::default(), outcome: None, finished: false }));
+        read_messages("held 1100\n".as_bytes(), &shared);
+        assert_eq!(shared.lock().unwrap().clone(), Err("the recorder stopped without an answer".to_string()));
+    }
+
+    #[test]
+    fn a_finished_recording_reads_back() {
+        let shared = Mutex::new(Ok(RecordingState { held: Modifiers::default(), outcome: None, finished: false }));
+        read_messages("held 1100\nrecorded Ctrl+Alt+F11\n".as_bytes(), &shared);
+        let state = shared.lock().unwrap().clone().unwrap();
+        assert_eq!(state.outcome, Some(Outcome::Recorded(hotkey("Ctrl+Alt+F11"))));
+        assert!(state.finished);
     }
 
     #[test]

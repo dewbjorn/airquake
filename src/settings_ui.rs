@@ -11,7 +11,7 @@ use crate::config::{self, AppConfig, Config, ConfigError, Edge, FieldError, Moni
 use crate::geometry::Screen;
 use crate::hotkey::Hotkey;
 use crate::ipc::{self, IpcError};
-use crate::recorder::{Outcome, RecordingHook};
+use crate::recorder::{Outcome, RecordingProcess};
 use crate::win;
 
 #[derive(Debug, Error)]
@@ -25,7 +25,7 @@ pub enum SettingsError {
     #[error("cannot list the monitors: {0}")]
     Screens(windows::core::Error),
     #[error("cannot record keys: {0}")]
-    Record(windows::core::Error),
+    Record(String),
     #[error("the built-in window icon is broken: {0}")]
     Icon(String),
     #[error("settings window failed: {0}")]
@@ -110,7 +110,7 @@ struct SettingsApp {
 
 struct Recording {
     index: usize,
-    hook: RecordingHook,
+    process: RecordingProcess,
 }
 
 impl eframe::App for SettingsApp {
@@ -132,10 +132,16 @@ impl eframe::App for SettingsApp {
 }
 
 impl SettingsApp {
-    // the hook stays until the keys it swallowed are released, or Windows would see them stuck down
     fn update_recording(&mut self, focused: bool) {
         let Some(recording) = &self.recording else { return };
-        let state = recording.hook.state();
+        let state = match recording.process.state() {
+            Ok(state) => state,
+            Err(message) => {
+                self.status = Status::Error(SettingsError::Record(message).to_string());
+                self.recording = None;
+                return;
+            }
+        };
         if state.outcome.is_none() && !focused {
             self.recording = None;
             return;
@@ -154,9 +160,9 @@ impl SettingsApp {
         if self.recording.take().is_some() {
             return;
         }
-        match RecordingHook::start() {
-            Ok(hook) => self.recording = Some(Recording { index, hook }),
-            Err(e) => self.status = Status::Error(SettingsError::Record(e).to_string()),
+        match RecordingProcess::start() {
+            Ok(process) => self.recording = Some(Recording { index, process }),
+            Err(e) => self.status = Status::Error(SettingsError::Record(e.to_string()).to_string()),
         }
     }
 
@@ -218,7 +224,7 @@ impl SettingsApp {
     fn app_form(&mut self, ui: &mut egui::Ui, index: usize) {
         let errors = self.errors.clone();
         let monitors = monitor_options(&self.screens, self.config.apps[index].monitor);
-        let listening = self.recording.as_ref().filter(|r| r.index == index).map(|r| r.hook.state()).filter(|s| s.outcome.is_none());
+        let listening = self.recording.as_ref().filter(|r| r.index == index).and_then(|r| r.process.state().ok()).filter(|s| s.outcome.is_none());
         let mut record_clicked = false;
         let app = &mut self.config.apps[index];
         egui::Grid::new("form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
