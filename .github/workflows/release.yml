@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   release:
+    # a release commit is pushed together with its tag, and the tag run already tests it
+    if: github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'Release ')
     # tests call real Win32 APIs, so they need a Windows host
     runs-on: windows-latest
     defaults:
