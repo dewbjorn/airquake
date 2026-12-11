@@ -5,7 +5,8 @@ use std::time::Instant;
 use thiserror::Error;
 use windows::Win32::Foundation::{SetLastError, HWND, WIN32_ERROR};
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
-use windows::Win32::UI::Shell::ITaskbarList;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow, IsZoomed,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, GWL_EXSTYLE,
@@ -64,6 +65,7 @@ struct Saved {
     placement: WINDOWPLACEMENT,
     topmost: bool,
     style: isize,
+    tab_deleted: bool,
 }
 
 static SAVED: Mutex<Vec<Saved>> = Mutex::new(Vec::new());
@@ -106,7 +108,7 @@ impl QuakeWindow {
         let topmost = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
         let key = hwnd.0 as isize;
-        lock_saved().push(Saved { hwnd: key, placement, topmost, style });
+        lock_saved().push(Saved { hwnd: key, placement, topmost, style, tab_deleted: false });
         unsafe {
             if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -212,6 +214,10 @@ impl QuakeWindow {
         };
         if cfg.hide_from_taskbar {
             unsafe { taskbar.DeleteTab(self.hwnd)? };
+            let key = self.hwnd.0 as isize;
+            if let Some(saved) = lock_saved().iter_mut().find(|s| s.hwnd == key) {
+                saved.tab_deleted = true;
+            }
         }
         self.start(from, geometry::axis_pos(self.shown, self.edge), true, cfg)?;
         set_foreground(self.hwnd)
@@ -374,7 +380,6 @@ fn restore(saved: &Saved) -> windows::core::Result<()> {
         if !IsWindow(Some(hwnd)).as_bool() {
             return Ok(());
         }
-        // hide first so the re-show adds back the taskbar button removed by DeleteTab
         let _ = ShowWindow(hwnd, SW_HIDE);
         let transitions_result = win::set_transitions(hwnd, true);
         let region_result = set_region(hwnd, None);
@@ -384,13 +389,27 @@ fn restore(saved: &Saved) -> windows::core::Result<()> {
         let z = if saved.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
         let zorder_result = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, flags);
+        // Windows remembers DeleteTab even when the window is hidden and shown again, which
+        // keeps it out of the taskbar and Alt+Tab, so the tab has to be added back explicitly
+        let tab_result = if saved.tab_deleted { add_tab(hwnd) } else { Ok(()) };
         transitions_result?;
         region_result?;
         style_result?;
         placement_result?;
         zorder_result?;
+        tab_result?;
     }
     Ok(())
+}
+
+// a fresh COM object, so restoring from the panic hook needs no state; COM is initialized on
+// the main thread, where every restore runs
+fn add_tab(hwnd: HWND) -> windows::core::Result<()> {
+    unsafe {
+        let taskbar: ITaskbarList = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+        taskbar.HrInit()?;
+        taskbar.AddTab(hwnd)
+    }
 }
 
 // only the chrome bits move; the rest (WS_VISIBLE, WS_MAXIMIZE, ...) must stay as the window has them now.

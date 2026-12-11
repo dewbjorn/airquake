@@ -77,6 +77,25 @@ function Drag([int]$x, [int]$y, [int]$dy) {
     Start-Sleep -Milliseconds 200
     [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
+function AltTab-Names {
+    [W]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+    [W]::keybd_event(0x09, 0, 0, [UIntPtr]::Zero)
+    [W]::keybd_event(0x09, 0, 2, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 900
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $byClass = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'XamlExplorerHostIslandWindow')
+        $switcher = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $byClass)
+        if (-not $switcher) { return @() }
+        $isItem = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+        @($switcher.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isItem) | ForEach-Object { $_.Current.Name })
+    } finally {
+        [W]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero)
+        [W]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)
+        [W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+    }
+}
 function Press-Hotkey {
     foreach ($vk in 0x11, 0x12, 0x79) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
     foreach ($vk in 0x79, 0x12, 0x11) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
@@ -226,6 +245,15 @@ try {
     } else {
         Write-Host 'SKIP specific monitor: only one monitor connected'
     }
+
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Check 'hidden from Alt+Tab while managed' (@(AltTab-Names) -notcontains 'System Information')
+    # WM_QUIT ends the message loop the same way tray Exit does, so Airquake restores the window
+    [void][W]::PostMessageW($main, 0x12, [IntPtr]::Zero, [IntPtr]::Zero)
+    $aq.WaitForExit(5000) | Out-Null
+    Check "airquake exits cleanly (code $($aq.ExitCode))" ($aq.HasExited -and $aq.ExitCode -eq 0)
+    $names = @(AltTab-Names)
+    Check "back in Alt+Tab after exit (switcher: $($names -join ', '))" ($names -contains 'System Information')
 }
 finally {
     Stop-Process -Id $aq.Id -ErrorAction SilentlyContinue
