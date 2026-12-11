@@ -245,9 +245,11 @@ try {
         }
         $values
     }
-    # recorded keys go to the window in front, and the second launch may not have brought it there
+    $item = Find-Named 'System Information'
+    # recorded keys go to the window in front, and the second launch may not have brought it there;
+    # the window takes focus only once egui has attached its accessibility tree, which Find-Named waits for
     ([System.Windows.Automation.AutomationElement]::FromHandle($settings)).SetFocus()
-    Click-Element (Find-Named 'System Information')
+    Click-Element $item
     Click-Element (Find-Named 'Record')
     $values = @(Wait-Value '...')
     Check "Record listens for keys (fields: $($values -join ', '))" ($values -contains '...' -and $values -notcontains 'Ctrl+Alt+F10')
