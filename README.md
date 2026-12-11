@@ -5,6 +5,8 @@
 
 Airquake turns any Windows program into a drop-down window, like the console in Quake. Press a hotkey and the program slides in from the edge of the screen. Press it again and it slides away.
 
+![Alacritty sliding down from the top, then the settings window switching it to slide up from the bottom](assets/demo.gif)
+
 ## Features
 
 - One hotkey per program. If the program isn't running, Airquake launches it first.
