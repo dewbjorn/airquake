@@ -184,6 +184,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 enum Message {
     Held(Modifiers),
     Done(Outcome),
+    // every swallowed key is released, so the helper can go without leaving a key stuck
+    Finished,
 }
 
 fn write_message(out: &mut impl Write, message: Message) -> io::Result<()> {
@@ -194,11 +196,15 @@ fn write_message(out: &mut impl Write, message: Message) -> io::Result<()> {
         }
         Message::Done(Outcome::Recorded(hotkey)) => writeln!(out, "recorded {hotkey}")?,
         Message::Done(Outcome::Cancelled) => writeln!(out, "cancelled")?,
+        Message::Finished => writeln!(out, "finished")?,
     }
     out.flush()
 }
 
 fn parse_message(line: &str) -> Result<Message, String> {
+    if line == "finished" {
+        return Ok(Message::Finished);
+    }
     if line == "cancelled" {
         return Ok(Message::Done(Outcome::Cancelled));
     }
@@ -224,14 +230,19 @@ pub fn run_helper() -> Result<(), String> {
     });
     let mut out = io::stdout().lock();
     let mut last_held = None;
+    let mut reported = false;
     loop {
         let state = hook.state();
-        if last_held != Some(state.held) {
+        if last_held != Some(state.held) && state.outcome.is_none() {
             write_message(&mut out, Message::Held(state.held)).map_err(|e| e.to_string())?;
             last_held = Some(state.held);
         }
-        if let (true, Some(outcome)) = (state.finished, state.outcome) {
-            return write_message(&mut out, Message::Done(outcome)).map_err(|e| e.to_string());
+        if let (false, Some(outcome)) = (reported, state.outcome) {
+            write_message(&mut out, Message::Done(outcome)).map_err(|e| e.to_string())?;
+            reported = true;
+        }
+        if state.finished {
+            return write_message(&mut out, Message::Finished).map_err(|e| e.to_string());
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -276,10 +287,8 @@ fn read_messages(stdout: impl Read, shared: &Mutex<Result<RecordingState, String
         let Ok(mut state) = current else { return };
         match parse_message(&line) {
             Ok(Message::Held(held)) => state.held = held,
-            Ok(Message::Done(outcome)) => {
-                state.outcome = Some(outcome);
-                state.finished = true;
-            }
+            Ok(Message::Done(outcome)) => state.outcome = Some(outcome),
+            Ok(Message::Finished) => state.finished = true,
             Err(e) => return set(Err(e)),
         }
         set(Ok(state));
@@ -404,6 +413,7 @@ mod tests {
             Message::Held(Modifiers::default()),
             Message::Done(Outcome::Recorded(hotkey("Win+Shift+Q"))),
             Message::Done(Outcome::Cancelled),
+            Message::Finished,
         ];
         for message in messages {
             let mut out = Vec::new();
@@ -430,10 +440,30 @@ mod tests {
     #[test]
     fn a_finished_recording_reads_back() {
         let shared = Mutex::new(Ok(RecordingState { held: Modifiers::default(), outcome: None, finished: false }));
-        read_messages("held 1100\nrecorded Ctrl+Alt+F11\n".as_bytes(), &shared);
+        read_messages("held 1100\nrecorded Ctrl+Alt+F11\nfinished\n".as_bytes(), &shared);
         let state = shared.lock().unwrap().clone().unwrap();
         assert_eq!(state.outcome, Some(Outcome::Recorded(hotkey("Ctrl+Alt+F11"))));
         assert!(state.finished);
+    }
+
+    #[test]
+    fn the_hotkey_arrives_before_the_keys_are_released() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let shared = Arc::new(Mutex::new(Ok(RecordingState { held: Modifiers::default(), outcome: None, finished: false })));
+        let target = Arc::clone(&shared);
+        let thread = std::thread::spawn(move || read_messages(reader, &target));
+        writer.write_all(b"held 1100\nrecorded Ctrl+Alt+F11\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while shared.lock().unwrap().clone().unwrap().outcome.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let state = shared.lock().unwrap().clone().unwrap();
+        assert_eq!(state.outcome, Some(Outcome::Recorded(hotkey("Ctrl+Alt+F11"))));
+        assert!(!state.finished);
+        writer.write_all(b"finished\n").unwrap();
+        drop(writer);
+        thread.join().unwrap();
+        assert!(shared.lock().unwrap().clone().unwrap().finished);
     }
 
     #[test]

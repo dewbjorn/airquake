@@ -261,9 +261,11 @@ try {
     $values = @(Wait-Value 'Ctrl+Alt+...')
     Check "held modifiers show while recording (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+...')
     [W]::keybd_event(0x7A, 0, 0, [UIntPtr]::Zero)
+    $values = @(Wait-Value 'Ctrl+Alt+F11')
+    Check "the hotkey shows while its keys are still down (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+F11')
     foreach ($vk in 0x7A, 0x12, 0x11) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
     $values = @(Wait-Value 'Ctrl+Alt+F11')
-    Check "pressed keys become the hotkey (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+F11')
+    Check "the hotkey stays after release (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+F11')
     [void][W]::SetCursorPos($pt.X, $pt.Y)
     Get-Process airquake -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $aq.Id } | Stop-Process
 
