@@ -1,6 +1,6 @@
 # <img src="assets/airquake.png" width="32" alt=""> Airquake
 
-[![Latest release](https://img.shields.io/github/v/release/dewbjorn/airquake)](https://github.com/dewbjorn/airquake/releases/latest)
+[![Latest release](https://img.shields.io/badge/release-v0.2.0-blue)](https://github.com/dewbjorn/airquake/releases/latest)
 ![Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-blue)
 
 Airquake turns any Windows program into a drop-down window, like the console in Quake. Press a hotkey and the program slides in from the edge of the screen. Press it again and it slides away.
