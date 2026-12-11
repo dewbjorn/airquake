@@ -56,6 +56,7 @@ function Write-Config([string]$edge, [string]$monitor = '"mouse"') {
   "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor } ] }
 "@ | Set-Content -Path $config -Encoding UTF8
 }
+function Find-Settings { [W]::FindWindowW([NullString]::Value, 'Airquake settings') }
 function Press-Hotkey {
     foreach ($vk in 0x11, 0x12, 0x79) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
     foreach ($vk in 0x79, 0x12, 0x11) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
@@ -63,10 +64,11 @@ function Press-Hotkey {
 
 $start = Get-Date
 $env:AIRQUAKE_CONFIG = $config
-$aq = Start-Process -FilePath $Exe -PassThru
+$aq = Start-Process -FilePath $Exe -ArgumentList '--background' -PassThru
 try {
     Start-Sleep -Milliseconds 1000
     Check 'airquake is running' (-not $aq.HasExited)
+    Check 'no settings window when started in the background' ((Find-Settings) -eq [IntPtr]::Zero)
 
     $before = [W]::GetForegroundWindow()
     Press-Hotkey
@@ -128,6 +130,14 @@ try {
         Check "$edge placement (got $($r.Left),$($r.Top),$($r.Right),$($r.Bottom))" $ok
         Check "$edge leaves no clip region after the slide" (-not (Has-Region $hwnd))
     }
+
+    $again = Start-Process -FilePath $Exe -PassThru
+    $again.WaitForExit(5000) | Out-Null
+    Check "second launch exits cleanly (code $($again.ExitCode))" ($again.HasExited -and $again.ExitCode -eq 0)
+    $settings = [IntPtr]::Zero
+    for ($i = 0; $i -lt 50 -and $settings -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $settings = Find-Settings }
+    Check 'second launch opens settings' ($settings -ne [IntPtr]::Zero)
+    Get-Process airquake -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $aq.Id } | Stop-Process
 
     Add-Type -AssemblyName System.Windows.Forms
     $other = [System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Bounds.Contains($pt.X, $pt.Y) } | Select-Object -First 1

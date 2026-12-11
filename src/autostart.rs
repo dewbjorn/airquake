@@ -13,7 +13,12 @@ pub const VALUE_NAME: &str = "airquake";
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
 pub fn run_command(exe: &Path) -> String {
-    format!("\"{}\"", exe.display())
+    format!("\"{}\" --background", exe.display())
+}
+
+/// The command written before `--background` existed. It opens settings at every login.
+pub fn is_legacy_command(command: &str, exe: &Path) -> bool {
+    command == format!("\"{}\"", exe.display())
 }
 
 pub fn current(value_name: &str) -> windows::core::Result<Option<String>> {
@@ -74,8 +79,19 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn run_command_quotes_path() {
-        assert_eq!(run_command(Path::new(r"C:\Program Files\aq\airquake.exe")), r#""C:\Program Files\aq\airquake.exe""#);
+    fn run_command_quotes_path_and_starts_in_background() {
+        assert_eq!(
+            run_command(Path::new(r"C:\Program Files\aq\airquake.exe")),
+            r#""C:\Program Files\aq\airquake.exe" --background"#
+        );
+    }
+
+    #[test]
+    fn legacy_command_is_the_bare_quoted_path() {
+        let exe = Path::new(r"C:\Program Files\aq\airquake.exe");
+        assert!(is_legacy_command(r#""C:\Program Files\aq\airquake.exe""#, exe));
+        assert!(!is_legacy_command(&run_command(exe), exe));
+        assert!(!is_legacy_command(r#""C:\other\airquake.exe""#, exe));
     }
 
     #[test]

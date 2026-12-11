@@ -53,7 +53,7 @@ pub fn run() -> Result<(), SettingsError> {
     let path = config::config_path()?;
     let config = config::read_or_create(&path)?;
     let exe = std::env::current_exe()?;
-    let autostart_value = autostart::current(autostart::VALUE_NAME)?;
+    let autostart_value = upgrade_autostart(&exe)?;
     let errors = config::validate(&config, config::exe_exists).err().unwrap_or_default();
     let screens = win::screens().map_err(SettingsError::Screens)?;
     let options = eframe::NativeOptions {
@@ -291,6 +291,17 @@ impl SettingsApp {
             Err(IpcError::NotRunning) => Status::Info("Saved. Airquake is not running, changes apply when it starts.".into()),
             Err(e) => Status::Error(format!("Saved, but reload failed - {e}")),
         };
+    }
+}
+
+fn upgrade_autostart(exe: &std::path::Path) -> windows::core::Result<Option<String>> {
+    let value = autostart::current(autostart::VALUE_NAME)?;
+    match value {
+        Some(command) if autostart::is_legacy_command(&command, exe) => {
+            autostart::enable(autostart::VALUE_NAME, &autostart::run_command(exe))?;
+            autostart::current(autostart::VALUE_NAME)
+        }
+        other => Ok(other),
     }
 }
 

@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, InSendMessage, KillTimer, PostMessageW,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, InSendMessage, KillTimer, PostMessageW,
     GetForegroundWindow, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TranslateMessage,
     MSG, WINDOW_EX_STYLE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
     WS_OVERLAPPED,
@@ -23,7 +23,7 @@ use crate::config::{self, AppConfig, Config, ConfigError, Monitor};
 use crate::geometry::{self, Screen};
 use crate::focus_watch::{self, FocusError, FocusHook};
 use crate::hotkey::{self, Hotkey};
-use crate::ipc;
+use crate::ipc::{self, IpcError};
 use crate::quake_window::{self, PhaseKind, QuakeError, QuakeWindow, ToggleAction};
 use crate::tray::{MenuCommand, Tray};
 use crate::win;
@@ -97,9 +97,25 @@ impl Drop for SingleInstance {
     }
 }
 
-pub fn run() -> Result<(), AppError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Startup {
+    OpenSettings,
+    Background,
+}
+
+pub fn run(startup: Startup) -> Result<(), AppError> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
-    let _instance = SingleInstance::acquire()?;
+    let _instance = match SingleInstance::acquire() {
+        Err(AppError::AlreadyRunning) if startup == Startup::OpenSettings => {
+            return match ipc::post_open_settings() {
+                Ok(()) => Ok(()),
+                // the other instance holds the mutex but has not created its window yet
+                Err(IpcError::NotRunning) => Err(AppError::AlreadyRunning),
+                Err(IpcError::Win(e)) => Err(e.into()),
+            };
+        }
+        other => other?,
+    };
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let config_path = config::config_path()?;
     let cfg = config::load(&config_path)?;
@@ -111,6 +127,9 @@ pub fn run() -> Result<(), AppError> {
     install_panic_hook();
     let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None };
     app.apply(cfg);
+    if startup == Startup::OpenSettings {
+        app.on_open_settings();
+    }
     let result = message_loop(&mut app);
     app.shutdown();
     result
@@ -181,6 +200,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::Reload => app.reload(),
             Event::Foreground(hwnd) => app.on_foreground(hwnd),
             Event::Tray(lparam) => app.on_tray(lparam),
+            Event::OpenSettings => app.on_open_settings(),
             Event::TaskbarCreated => {
                 if let Err(e) = app.tray.readd() {
                     win::error_box("Airquake", &format!("could not re-add the tray icon: {e}"));
@@ -202,6 +222,7 @@ enum Event {
     Reload,
     Foreground(HWND),
     Tray(LPARAM),
+    OpenSettings,
     TaskbarCreated,
     Dispatch,
 }
@@ -219,6 +240,7 @@ fn route(msg: &MSG, main: HWND) -> Event {
         ipc::WM_APP_FOREGROUND => Event::Foreground(HWND(msg.lParam.0 as *mut c_void)),
         ipc::WM_APP_TRAY => Event::Tray(msg.lParam),
         ipc::WM_APP_TASKBAR_CREATED => Event::TaskbarCreated,
+        ipc::WM_APP_OPEN_SETTINGS => Event::OpenSettings,
         _ => Event::Dispatch,
     }
 }
@@ -467,16 +489,18 @@ impl App {
             return;
         }
         match self.tray.show_menu() {
-            Ok(Some(MenuCommand::Settings)) => {
-                if let Err(e) = self.open_settings() {
-                    self.report("settings", &e.to_string());
-                }
-            }
+            Ok(Some(MenuCommand::Settings)) => self.on_open_settings(),
             Ok(Some(MenuCommand::ShowAll)) => self.show_all(),
             Ok(Some(MenuCommand::Reload)) => self.reload(),
             Ok(Some(MenuCommand::Exit)) => unsafe { PostQuitMessage(0) },
             Ok(None) => {}
             Err(e) => self.report("tray", &e.to_string()),
+        }
+    }
+
+    fn on_open_settings(&mut self) {
+        if let Err(e) = self.open_settings() {
+            self.report("settings", &e.to_string());
         }
     }
 
@@ -495,7 +519,10 @@ impl App {
             }
         }
         let exe = std::env::current_exe()?;
-        self.settings = Some(Command::new(exe).arg("--settings").spawn()?);
+        let child = Command::new(exe).arg("--settings").spawn()?;
+        // fails when Airquake itself may not take the foreground; the window then opens behind others
+        let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+        self.settings = Some(child);
         Ok(())
     }
 
@@ -582,6 +609,14 @@ mod tests {
         let other = HWND(2 as *mut c_void);
         assert_eq!(route(&msg(other, ipc::WM_APP_RELOAD, 0), main), Event::Dispatch);
         assert_eq!(route(&msg(main, ipc::WM_APP_RELOAD, 0), main), Event::Reload);
+    }
+
+    #[test]
+    fn open_settings_request_is_routed() {
+        let main = HWND(1 as *mut c_void);
+        let other = HWND(2 as *mut c_void);
+        assert_eq!(route(&msg(main, ipc::WM_APP_OPEN_SETTINGS, 0), main), Event::OpenSettings);
+        assert_eq!(route(&msg(other, ipc::WM_APP_OPEN_SETTINGS, 0), main), Event::Dispatch);
     }
 
     #[test]
