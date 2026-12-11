@@ -199,12 +199,54 @@ try {
     [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
     Check "no title bar window still resizes (height $heightBefore -> $($r.Bottom - $r.Top))" (($r.Bottom - $r.Top) -gt $heightBefore + 50)
 
+    # the always-on-top quake window would cover the settings window and catch the clicks
+    for ($i = 0; $i -lt 2 -and [W]::IsWindowVisible($hwnd); $i++) { Press-Hotkey; Start-Sleep -Milliseconds 800 }
     $again = Start-Process -FilePath $Exe -PassThru
     $again.WaitForExit(5000) | Out-Null
     Check "second launch exits cleanly (code $($again.ExitCode))" ($again.HasExited -and $again.ExitCode -eq 0)
     $settings = [IntPtr]::Zero
     for ($i = 0; $i -lt 50 -and $settings -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $settings = Find-Settings }
     Check 'second launch opens settings' ($settings -ne [IntPtr]::Zero)
+
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    function Find-Named([string]$name) {
+        $byName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+        for ($i = 0; $i -lt 100; $i++) {
+            # fetched again each time: egui attaches its accessibility tree a moment after the window appears
+            $ui = [System.Windows.Automation.AutomationElement]::FromHandle($settings)
+            $found = $ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byName)
+            if ($found) { return $found }
+            Start-Sleep -Milliseconds 100
+        }
+        $all = $ui.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $names = ($all | ForEach-Object { "'$($_.Current.Name)'" }) -join ', '
+        throw "settings window has no element named '$name', only: $names"
+    }
+    function Click-Element($element) {
+        $b = $element.Current.BoundingRectangle
+        [void][W]::SetCursorPos([int]($b.X + $b.Width / 2), [int]($b.Y + $b.Height / 2))
+        Start-Sleep -Milliseconds 100
+        [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+    }
+    function Edit-Values {
+        $isEdit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+        $ui = [System.Windows.Automation.AutomationElement]::FromHandle($settings)
+        $ui.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isEdit) | ForEach-Object {
+            $_.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        }
+    }
+    # the keyboard hook ignores keys sent from another process, so this checks the Record button
+    # only; recorder::tests::hook_records_real_key_presses covers the hook itself
+    Click-Element (Find-Named 'System Information')
+    Click-Element (Find-Named 'Record')
+    $values = @(Edit-Values)
+    Check "Record listens for keys (fields: $($values -join ', '))" ($values -contains '...' -and $values -notcontains 'Ctrl+Alt+F10')
+    Click-Element (Find-Named 'Cancel')
+    $values = @(Edit-Values)
+    Check "Cancel keeps the hotkey (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+F10')
+    [void][W]::SetCursorPos($pt.X, $pt.Y)
     Get-Process airquake -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $aq.Id } | Stop-Process
 
     Add-Type -AssemblyName System.Windows.Forms
@@ -256,7 +298,8 @@ try {
     Check "back in Alt+Tab after exit (switcher: $($names -join ', '))" ($names -contains 'System Information')
 }
 finally {
-    Stop-Process -Id $aq.Id -ErrorAction SilentlyContinue
+    # also the settings windows it spawned, which a failed check can leave open
+    Get-Process | Where-Object { $_.Path -eq (Resolve-Path $Exe).Path } | Stop-Process
     Get-Process msinfo32 -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $start } | Stop-Process
     Remove-Item -Recurse -Force $dir
 }

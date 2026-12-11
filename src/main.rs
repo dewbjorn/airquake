@@ -8,6 +8,7 @@ mod geometry;
 mod hotkey;
 mod ipc;
 mod quake_window;
+mod recorder;
 mod settings_ui;
 mod tray;
 mod win;

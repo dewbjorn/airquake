@@ -80,8 +80,17 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
-    fn any(self) -> bool {
+    pub fn any(self) -> bool {
         self.ctrl || self.alt || self.shift || self.win
+    }
+
+    /// The held modifiers as they start a hotkey, e.g. `Ctrl+Alt+`.
+    pub fn prefix(self) -> String {
+        [(self.ctrl, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+"), (self.win, "Win+")]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, name)| *name)
+            .collect()
     }
 }
 
@@ -162,18 +171,7 @@ impl Hotkey {
 
 impl fmt::Display for Hotkey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mods = [
-            (self.mods.ctrl, "Ctrl"),
-            (self.mods.alt, "Alt"),
-            (self.mods.shift, "Shift"),
-            (self.mods.win, "Win"),
-        ];
-        for (on, name) in mods {
-            if on {
-                write!(f, "{name}+")?;
-            }
-        }
-        write!(f, "{}", key_name(self.vk).ok_or(fmt::Error)?)
+        write!(f, "{}{}", self.mods.prefix(), key_name(self.vk).ok_or(fmt::Error)?)
     }
 }
 

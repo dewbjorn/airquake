@@ -11,6 +11,7 @@ use crate::config::{self, AppConfig, Config, ConfigError, Edge, FieldError, Moni
 use crate::geometry::Screen;
 use crate::hotkey::Hotkey;
 use crate::ipc::{self, IpcError};
+use crate::recorder::{Outcome, RecordingHook};
 use crate::win;
 
 #[derive(Debug, Error)]
@@ -23,6 +24,8 @@ pub enum SettingsError {
     Io(#[from] io::Error),
     #[error("cannot list the monitors: {0}")]
     Screens(windows::core::Error),
+    #[error("cannot record keys: {0}")]
+    Record(windows::core::Error),
     #[error("the built-in window icon is broken: {0}")]
     Icon(String),
     #[error("settings window failed: {0}")]
@@ -78,6 +81,7 @@ pub fn run() -> Result<(), SettingsError> {
         exe,
         autostart_value,
         screens,
+        recording: None,
     };
     eframe::run_native("Airquake settings", options, Box::new(move |_cc| Ok(Box::new(app))))?;
     Ok(())
@@ -101,12 +105,21 @@ struct SettingsApp {
     exe: PathBuf,
     autostart_value: Option<String>,
     screens: Vec<Screen>,
+    recording: Option<Recording>,
+}
+
+struct Recording {
+    index: usize,
+    hook: RecordingHook,
 }
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.pick_up_external_changes();
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let focused = ui.ctx().input(|i| i.viewport().focused) != Some(false);
+        self.update_recording(focused);
+        let wait = if self.recording.is_some() { Duration::from_millis(30) } else { Duration::from_secs(1) };
+        ui.ctx().request_repaint_after(wait);
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
         egui::Panel::left("apps").resizable(false).default_size(200.0).show(ui, |ui| self.app_list(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.selected {
@@ -119,6 +132,34 @@ impl eframe::App for SettingsApp {
 }
 
 impl SettingsApp {
+    // the hook stays until the keys it swallowed are released, or Windows would see them stuck down
+    fn update_recording(&mut self, focused: bool) {
+        let Some(recording) = &self.recording else { return };
+        let state = recording.hook.state();
+        if state.outcome.is_none() && !focused {
+            self.recording = None;
+            return;
+        }
+        if let Some(Outcome::Recorded(hotkey)) = state.outcome {
+            if let Some(app) = self.config.apps.get_mut(recording.index) {
+                app.hotkey = hotkey.to_string();
+            }
+        }
+        if state.finished {
+            self.recording = None;
+        }
+    }
+
+    fn toggle_recording(&mut self, index: usize) {
+        if self.recording.take().is_some() {
+            return;
+        }
+        match RecordingHook::start() {
+            Ok(hook) => self.recording = Some(Recording { index, hook }),
+            Err(e) => self.status = Status::Error(SettingsError::Record(e).to_string()),
+        }
+    }
+
     fn pick_up_external_changes(&mut self) {
         let stamp = match modified(&self.path) {
             Ok(stamp) => stamp,
@@ -155,6 +196,7 @@ impl SettingsApp {
             let label = format!("{}{off}{flag}", app.name);
             if ui.selectable_label(self.selected == Some(index), label).clicked() {
                 self.selected = Some(index);
+                self.recording = None;
             }
         }
         ui.separator();
@@ -167,6 +209,7 @@ impl SettingsApp {
                 if let Some(index) = self.selected.take() {
                     self.config.apps.remove(index);
                     self.errors.clear();
+                    self.recording = None;
                 }
             }
         });
@@ -175,6 +218,8 @@ impl SettingsApp {
     fn app_form(&mut self, ui: &mut egui::Ui, index: usize) {
         let errors = self.errors.clone();
         let monitors = monitor_options(&self.screens, self.config.apps[index].monitor);
+        let listening = self.recording.as_ref().filter(|r| r.index == index).map(|r| r.hook.state()).filter(|s| s.outcome.is_none());
+        let mut record_clicked = false;
         let app = &mut self.config.apps[index];
         egui::Grid::new("form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("");
@@ -211,8 +256,25 @@ impl SettingsApp {
 
             ui.label("Hotkey");
             ui.vertical(|ui| {
-                ui.text_edit_singleline(&mut app.hotkey);
-                ui.small("Type it, e.g. Ctrl+Alt+Backquote or Win+`");
+                ui.horizontal(|ui| {
+                    match listening {
+                        Some(state) => {
+                            let mut shown = format!("{}...", state.held.prefix());
+                            ui.add_enabled(false, egui::TextEdit::singleline(&mut shown));
+                        }
+                        None => {
+                            ui.text_edit_singleline(&mut app.hotkey);
+                        }
+                    }
+                    let label = if listening.is_some() { "Cancel" } else { "Record" };
+                    record_clicked = ui.button(label).clicked();
+                });
+                let hint = if listening.is_some() {
+                    "Press the keys now, e.g. Ctrl+Alt+`. Esc cancels."
+                } else {
+                    "Click Record and press the keys, or type them, e.g. Ctrl+Alt+Backquote"
+                };
+                ui.small(hint);
                 field_error(ui, &errors, index, "hotkey");
             });
             ui.end_row();
@@ -272,6 +334,9 @@ impl SettingsApp {
             ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
             ui.end_row();
         });
+        if record_clicked {
+            self.toggle_recording(index);
+        }
     }
 
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
