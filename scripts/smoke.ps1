@@ -26,7 +26,8 @@ public static class W {
 
 [void][W]::SetThreadDpiAwarenessContext([IntPtr](-4))
 
-if (Get-Process airquake -ErrorAction SilentlyContinue) { throw 'airquake is already running. Exit it from the tray first.' }
+# by window class, so a renamed exe (like a downloaded airquake-v0.1.0.exe) is caught too
+if ([W]::FindWindowW('airquake.main', [NullString]::Value) -ne [IntPtr]::Zero) { throw 'Airquake is already running. Exit it from the tray first.' }
 if (Get-Process msinfo32 -ErrorAction SilentlyContinue) { throw 'System Information (msinfo32) is open. Close it first.' }
 
 $dir = Join-Path $env:TEMP "airquake-smoke-$PID"
