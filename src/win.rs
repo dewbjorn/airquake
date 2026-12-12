@@ -18,7 +18,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MONITORINFOF_PRIMARY,
-    EnumWindows, GetClassNameW, GetCursorPos, GetShellWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
+    EnumWindows, GetClassNameW, GetCursorPos, GetShellWindow, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsWindowVisible, MessageBoxW, GW_OWNER, MB_ICONERROR, MB_OK,
 };
 
@@ -105,6 +105,12 @@ pub fn top_level_windows() -> windows::core::Result<Vec<HWND>> {
     let mut list: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut _ as isize))? };
     Ok(list)
+}
+
+pub fn window_title(hwnd: HWND) -> String {
+    let mut text = vec![0u16; unsafe { GetWindowTextLengthW(hwnd) } as usize + 1];
+    let len = unsafe { GetWindowTextW(hwnd, &mut text) } as usize;
+    String::from_utf16_lossy(&text[..len])
 }
 
 pub fn is_candidate(hwnd: HWND) -> bool {

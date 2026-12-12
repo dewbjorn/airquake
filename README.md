@@ -10,6 +10,7 @@ Airquake turns any Windows program into a drop-down window, like the console in 
 ## Features
 
 - One hotkey per program. If the program isn't running, Airquake launches it first.
+- Several entries can use the same program, each with its own window and hotkey. An optional window title picks which open window each one uses.
 - Record a hotkey by pressing it, including combinations with the Win key.
 - Slides in from the top, bottom, left or right edge of the screen.
 - Can also slide in when the mouse rests on that edge.

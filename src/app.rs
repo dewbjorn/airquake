@@ -309,7 +309,7 @@ fn follow_window(m: &mut Managed, config_path: &Path, drag_start: Option<Rect>) 
     let resized = drag_start.is_some_and(|start| geometry::axis_len(start, edge) != geometry::axis_len(visible, edge));
     let next = quake_window::followed_config(&m.cfg, &screen, visible, resized);
     if next != m.cfg {
-        config::update_app(config_path, &m.cfg.exe, |app| {
+        config::update_app(config_path, &m.cfg.name, |app| {
             app.monitor = next.monitor;
             app.width_pct = next.width_pct;
             app.height_pct = next.height_pct;
@@ -347,7 +347,7 @@ impl App {
             let hotkey = Hotkey::parse(&app_cfg.hotkey).expect("load() validated every hotkey");
             let reused = old
                 .iter()
-                .position(|m| config::same_path(&m.cfg.exe, &app_cfg.exe))
+                .position(|m| config::same_name(&m.cfg.name, &app_cfg.name) && config::same_path(&m.cfg.exe, &app_cfg.exe))
                 .map(|i| old.remove(i));
             let (window, pending) = reused.map_or((None, None), |m| (m.window, m.pending));
             let registered = match hotkey::register(Some(self.hwnd), index as i32 + 1, hotkey) {
@@ -357,11 +357,8 @@ impl App {
                     false
                 }
             };
-            let mut managed =
+            let managed =
                 Managed { cfg: app_cfg, registered, window, pending, return_to: None, drag_start: None, edge: EdgeDwell::default() };
-            if managed.window.is_none() && managed.pending.is_none() {
-                self.attach_existing(&mut managed);
-            }
             self.apps.push(managed);
         }
         for m in old {
@@ -369,6 +366,12 @@ impl App {
                 if let Err(e) = window.release() {
                     self.report(&m.cfg.name, &format!("could not restore window: {e}"));
                 }
+            }
+        }
+        // after the release above, so a window that just left one app can be adopted by another
+        for index in 0..self.apps.len() {
+            if self.apps[index].window.is_none() && self.apps[index].pending.is_none() {
+                self.attach_existing(index);
             }
         }
         self.sync_edge_timer();
@@ -432,13 +435,23 @@ impl App {
         Ok(due)
     }
 
-    fn attach_existing(&self, managed: &mut Managed) {
-        let found = window_finder::find_existing(&managed.cfg.exe)
+    /// The windows apps manage now, which no other app may take.
+    fn taken(&self) -> Vec<isize> {
+        self.apps.iter().filter_map(|m| m.window.as_ref().map(|w| w.hwnd().0 as isize)).collect()
+    }
+
+    fn attach_existing(&mut self, index: usize) {
+        let taken = self.taken();
+        let cfg = &self.apps[index].cfg;
+        let found = window_finder::find_existing(&cfg.exe, &cfg.title, &taken)
             .map_err(ActionError::from)
             .and_then(|hwnd| hwnd.map(QuakeWindow::adopt).transpose().map_err(ActionError::from));
         match found {
-            Ok(window) => managed.window = window,
-            Err(e) => self.report(&managed.cfg.name, &e.to_string()),
+            Ok(window) => self.apps[index].window = window,
+            Err(e) => {
+                let name = self.apps[index].cfg.name.clone();
+                self.report(&name, &e.to_string());
+            }
         }
     }
 
@@ -455,6 +468,7 @@ impl App {
     fn toggle(&mut self, index: usize) -> Result<(), ActionError> {
         let hwnd = self.hwnd;
         let foreground = unsafe { GetForegroundWindow() };
+        let taken = self.taken();
         let m = &mut self.apps[index];
         if m.pending.is_some() {
             return Ok(());
@@ -465,7 +479,7 @@ impl App {
             }
         }
         if m.window.is_none() {
-            match window_finder::find_existing(&m.cfg.exe)? {
+            match window_finder::find_existing(&m.cfg.exe, &m.cfg.title, &taken)? {
                 Some(found) => m.window = Some(QuakeWindow::adopt(found)?),
                 None => {
                     m.pending = Some(window_finder::launch(&m.cfg.exe, &m.cfg.args)?);
@@ -521,11 +535,13 @@ impl App {
     fn on_launch_timer(&mut self) {
         let mut waiting = false;
         let mut problems = Vec::new();
+        let mut taken = self.taken();
         for m in &mut self.apps {
             let Some(pending) = &m.pending else { continue };
-            match window_finder::poll(pending) {
+            match window_finder::poll(pending, &taken) {
                 Ok(Some(found)) => {
                     m.pending = None;
+                    taken.push(found.0 as isize);
                     let shown = screen_for(m.cfg.monitor, m.return_to).map_err(ActionError::from).and_then(|(screen, missing)| {
                         if let Some(text) = missing {
                             problems.push((m.cfg.name.clone(), text));

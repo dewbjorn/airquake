@@ -85,6 +85,9 @@ pub struct AppConfig {
     pub dim_pct: u32,
     #[serde(default)]
     pub show_at_edge: bool,
+    // picks among the program's windows when Airquake adopts one that is already open
+    #[serde(default)]
+    pub title: String,
 }
 
 impl AppConfig {
@@ -106,6 +109,7 @@ impl AppConfig {
             slide_from: Edge::Top,
             dim_pct: 0,
             show_at_edge: false,
+            title: String::new(),
         }
     }
 }
@@ -141,8 +145,8 @@ pub enum ConfigError {
     Invalid { path: PathBuf, errors: Vec<FieldError> },
     #[error("cannot write {}: {source}", .path.display())]
     Write { path: PathBuf, source: io::Error },
-    #[error("{} has no enabled app for {}", .path.display(), .exe.display())]
-    AppMissing { path: PathBuf, exe: PathBuf },
+    #[error("{} has no enabled app named '{name}'", .path.display())]
+    AppMissing { path: PathBuf, name: String },
 }
 
 fn join_errors(errors: &[FieldError]) -> String {
@@ -177,14 +181,18 @@ pub fn read_or_create(path: &Path) -> Result<Config, ConfigError> {
     }
 }
 
-/// Changes the enabled app for `exe` in the file, leaving the rest of the file as it is on disk.
-pub fn update_app(path: &Path, exe: &Path, change: impl FnOnce(&mut AppConfig)) -> Result<(), ConfigError> {
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// Changes the enabled app named `name` in the file, leaving the rest of the file as it is on disk.
+pub fn update_app(path: &Path, name: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), ConfigError> {
     let mut config = read(path)?;
     let app = config
         .apps
         .iter_mut()
-        .find(|a| a.enabled && same_path(&a.exe, exe))
-        .ok_or_else(|| ConfigError::AppMissing { path: path.to_owned(), exe: exe.to_owned() })?;
+        .find(|a| a.enabled && same_name(&a.name, name))
+        .ok_or_else(|| ConfigError::AppMissing { path: path.to_owned(), name: name.to_owned() })?;
     change(app);
     save(path, &config)
 }
@@ -204,13 +212,14 @@ pub fn validate(config: &Config, exe_exists: impl Fn(&Path) -> bool) -> Result<(
         };
         if app.name.trim().is_empty() {
             fail("name", "name must not be empty".into());
+        } else if config.apps[..index].iter().any(|a| same_name(&a.name, &app.name)) {
+            // the name is what ties an app to its window and its saved size
+            fail("name", format!("another app is already named '{}'", app.name.trim()));
         }
         if app.exe.as_os_str().is_empty() {
             fail("exe", "choose a program".into());
         } else if !exe_exists(&app.exe) {
             fail("exe", format!("program not found: {}", app.exe.display()));
-        } else if let Some(other) = config.apps[..index].iter().find(|a| app.enabled && a.enabled && same_path(&a.exe, &app.exe)) {
-            fail("exe", format!("same program as '{}'", other.name));
         }
         match Hotkey::parse(&app.hotkey) {
             Ok(hotkey) if app.enabled => match hotkeys.get(&hotkey) {
@@ -287,6 +296,7 @@ mod tests {
             slide_from: Edge::Top,
             dim_pct: 0,
             show_at_edge: false,
+            title: String::new(),
         }
     }
 
@@ -353,11 +363,17 @@ mod tests {
     }
 
     #[test]
-    fn validate_catches_duplicate_exe() {
-        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", "c:/A.EXE", "Ctrl+B")] };
+    fn validate_allows_one_program_twice() {
+        let config = Config { apps: vec![sample("Tmux", r"C:\a.exe", "Ctrl+A"), sample("SSH", "c:/A.EXE", "Ctrl+B")] };
+        assert_eq!(validate(&config, all_exist), Ok(()));
+    }
+
+    #[test]
+    fn validate_catches_duplicate_names() {
+        let config = Config { apps: vec![sample("Term", r"C:\a.exe", "Ctrl+A"), sample(" term ", r"C:\b.exe", "Ctrl+B")] };
         let errors = validate(&config, all_exist).unwrap_err();
-        assert_eq!((errors[0].app_index, errors[0].field), (1, "exe"));
-        assert_eq!(errors[0].message, "same program as 'A'");
+        assert_eq!((errors[0].app_index, errors[0].field), (1, "name"));
+        assert_eq!(errors[0].message, "another app is already named 'term'");
     }
 
     #[test]
@@ -456,15 +472,15 @@ mod tests {
     }
 
     #[test]
-    fn update_app_changes_only_the_enabled_app_for_that_exe() {
+    fn update_app_changes_only_the_enabled_app_with_that_name() {
         let dir = temp_dir("update");
         let path = dir.join("config.json");
         let mut off = sample("Off", r"C:\a.exe", "Ctrl+A");
         off.enabled = false;
         let on = sample("On", r"C:\A.EXE", "Ctrl+B");
-        let other = sample("Other", r"C:\b.exe", "Ctrl+C");
+        let other = sample("Other", r"C:\a.exe", "Ctrl+C");
         save(&path, &Config { apps: vec![off.clone(), on.clone(), other.clone()] }).unwrap();
-        update_app(&path, Path::new(r"C:\a.exe"), |app| app.monitor = Monitor::Number(2)).unwrap();
+        update_app(&path, "on", |app| app.monitor = Monitor::Number(2)).unwrap();
         let after = read(&path).unwrap();
         assert_eq!(after.apps[0], off);
         assert_eq!(after.apps[1], AppConfig { monitor: Monitor::Number(2), ..on });
@@ -477,7 +493,7 @@ mod tests {
         let dir = temp_dir("update-missing");
         let path = dir.join("config.json");
         save(&path, &Config { apps: vec![sample("B", r"C:\b.exe", "Ctrl+B")] }).unwrap();
-        let result = update_app(&path, Path::new(r"C:\a.exe"), |app| app.height_pct = 80);
+        let result = update_app(&path, "A", |app| app.height_pct = 80);
         assert!(matches!(result, Err(ConfigError::AppMissing { .. })));
         fs::remove_dir_all(&dir).unwrap();
     }

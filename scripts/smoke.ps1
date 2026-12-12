@@ -110,9 +110,17 @@ function AltTab-Names {
         Start-Sleep -Milliseconds 300
     }
 }
-function Press-Hotkey {
-    foreach ($vk in 0x11, 0x12, 0x79) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
-    foreach ($vk in 0x79, 0x12, 0x11) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
+function Press-Hotkey([byte]$key = 0x79) {
+    foreach ($vk in 0x11, 0x12, $key) { [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
+    foreach ($vk in $key, 0x12, 0x11) { [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
+}
+function Wait-Launched($since, $skip) {
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 100
+        $found = Get-Process charmap -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $since -and $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowHandle -ne $skip } | Select-Object -First 1
+        if ($found) { return $found.MainWindowHandle }
+    }
+    [IntPtr]::Zero
 }
 
 $start = Get-Date
@@ -448,6 +456,41 @@ try {
     } else {
         Write-Host 'SKIP specific monitor: only one monitor connected'
     }
+
+    for ($i = 0; $i -lt 2 -and [W]::IsWindowVisible($hwnd); $i++) { Press-Hotkey; Start-Sleep -Milliseconds 800 }
+    $mapsSince = Get-Date
+    @"
+{ "apps": [
+  { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe", "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150, "hide_on_focus_loss": false },
+  { "name": "Map one", "exe": "C:\\Windows\\System32\\charmap.exe", "hotkey": "Ctrl+Alt+F8", "width_pct": 40, "height_pct": 50, "animation_ms": 150, "hide_on_focus_loss": false, "slide_from": "left" },
+  { "name": "Map two", "exe": "C:\\Windows\\System32\\charmap.exe", "hotkey": "Ctrl+Alt+F9", "width_pct": 40, "height_pct": 50, "animation_ms": 150, "hide_on_focus_loss": false, "slide_from": "right" } ] }
+"@ | Set-Content -Path $config -Encoding UTF8
+    [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    try {
+        Press-Hotkey 0x77
+        $one = Wait-Launched $mapsSince ([IntPtr]::Zero)
+        Start-Sleep -Milliseconds 800
+        Check 'first app for a program launches its window' ($one -ne [IntPtr]::Zero -and [W]::IsWindowVisible($one))
+        Press-Hotkey 0x78
+        $two = Wait-Launched $mapsSince $one
+        Start-Sleep -Milliseconds 800
+        Check 'second app for the same program gets a window of its own' ($two -ne [IntPtr]::Zero -and $two -ne $one -and [W]::IsWindowVisible($two))
+        # the first window is shown but no longer focused, so its hotkey focuses it before hiding it
+        Press-Hotkey 0x77
+        Start-Sleep -Milliseconds 500
+        Check 'the first hotkey focuses its own window' ([W]::GetForegroundWindow() -eq $one)
+        Press-Hotkey 0x77
+        Start-Sleep -Milliseconds 800
+        Check 'the first hotkey then hides only its own window' (-not [W]::IsWindowVisible($one) -and [W]::IsWindowVisible($two))
+        for ($i = 0; $i -lt 2 -and [W]::IsWindowVisible($two); $i++) { Press-Hotkey 0x78; Start-Sleep -Milliseconds 800 }
+        Check 'the second hotkey hides the other window' (-not [W]::IsWindowVisible($two))
+    } finally {
+        Get-Process charmap -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $mapsSince } | Stop-Process
+    }
+    Write-Config 'top'
+    [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
 
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     Check 'hidden from Alt+Tab while managed' (@(AltTab-Names) -notcontains 'System Information')

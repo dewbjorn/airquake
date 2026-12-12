@@ -263,6 +263,13 @@ impl SettingsApp {
             ui.text_edit_singleline(&mut app.args);
             ui.end_row();
 
+            ui.label("Window title");
+            ui.vertical(|ui| {
+                ui.text_edit_singleline(&mut app.title);
+                ui.small("Optional. Picks which open window to use, e.g. tmux, when a program has several");
+            });
+            ui.end_row();
+
             ui.label("Hotkey");
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
@@ -441,10 +448,19 @@ fn merge_external(local: &Config, base: &Config, disk: &Config) -> Config {
     if local == base {
         return disk.clone();
     }
-    let find = |config: &Config, exe: &Path| config.apps.iter().find(|a| config::same_path(&a.exe, exe)).cloned();
+    let by_name = |config: &Config, name: &str| config.apps.iter().find(|a| config::same_name(&a.name, name)).cloned();
+    // an unsaved rename still finds its app through the program, as long as no other app uses it
+    let by_program = |config: &Config, exe: &Path| {
+        let mut matches = config.apps.iter().filter(|a| config::same_path(&a.exe, exe));
+        match (matches.next(), matches.next()) {
+            (Some(only), None) => Some(only.clone()),
+            _ => None,
+        }
+    };
     let mut merged = local.clone();
     for app in &mut merged.apps {
-        let (Some(before), Some(after)) = (find(base, &app.exe), find(disk, &app.exe)) else { continue };
+        let Some(before) = by_name(base, &app.name).or_else(|| by_program(base, &app.exe)) else { continue };
+        let Some(after) = by_name(disk, &before.name) else { continue };
         if app.monitor == before.monitor {
             app.monitor = after.monitor;
         }
@@ -539,6 +555,18 @@ mod tests {
         let merged = merge_external(&local, &base, &disk);
         assert_eq!(merged.apps[0], AppConfig { height_pct: 80, monitor: Monitor::Number(2), ..local.apps[0].clone() });
         assert_eq!(merged.apps[1].width_pct, 70);
+    }
+
+    #[test]
+    fn merge_tells_apart_two_entries_for_one_program() {
+        let base = Config { apps: vec![app("Tmux", r"C:\term.exe"), app("SSH", r"C:\term.exe")] };
+        let mut local = base.clone();
+        local.apps[0].hotkey = "Ctrl+T".into();
+        let mut disk = base.clone();
+        disk.apps[1].height_pct = 75;
+        let merged = merge_external(&local, &base, &disk);
+        assert_eq!(merged.apps[0].height_pct, base.apps[0].height_pct);
+        assert_eq!(merged.apps[1].height_pct, 75);
     }
 
     #[test]
