@@ -293,6 +293,8 @@ impl SettingsApp {
                 ui.vertical(|ui| {
                     ui.text_edit_singleline(&mut app.title);
                     hint(ui, "Optional. Picks which open window to use, e.g. tmux, when a program has several.");
+                    // keeps this hint from reading as part of the hotkey below it
+                    ui.add_space(8.0);
                 });
                 ui.end_row();
 
