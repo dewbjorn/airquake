@@ -35,7 +35,7 @@ impl Rect {
         self.top + self.height
     }
 
-    fn contains(self, x: i32, y: i32) -> bool {
+    pub fn contains(self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right() && y >= self.top && y < self.bottom()
     }
 }

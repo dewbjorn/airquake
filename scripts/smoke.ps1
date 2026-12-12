@@ -291,11 +291,30 @@ try {
     Check 'resting on the edge beside the window span does not show it' (-not [W]::IsWindowVisible($hwnd))
     [void][W]::SetCursorPos($centerX, $mon.Top)
     Start-Sleep -Milliseconds 800
-    Check 'resting on the top edge shows the window' ([W]::IsWindowVisible($hwnd))
+    Check 'resting on the top edge peeks the window' ([W]::IsWindowVisible($hwnd))
+    Check 'a peek does not take focus' ([W]::GetForegroundWindow() -ne $hwnd)
+    $outside = @(($mon.Right - 40), ($mon.Bottom - 40))
+    [void][W]::SetCursorPos($outside[0], $outside[1])
+    Start-Sleep -Milliseconds 1000
+    Check 'a peek hides once the mouse leaves it' (-not [W]::IsWindowVisible($hwnd))
+
+    [void][W]::SetCursorPos($centerX, $mon.Top)
+    Start-Sleep -Milliseconds 800
+    Check 'resting on the edge peeks it again' ([W]::IsWindowVisible($hwnd))
+    [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+    [void][W]::SetCursorPos([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2))
+    Start-Sleep -Milliseconds 100
+    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 400
+    Check 'clicking a peek focuses it' ([W]::GetForegroundWindow() -eq $hwnd)
+    [void][W]::SetCursorPos($outside[0], $outside[1])
+    Start-Sleep -Milliseconds 1000
+    Check 'a clicked peek stays when the mouse leaves' ([W]::IsWindowVisible($hwnd))
     [void][W]::SetCursorPos($pt.X, $pt.Y)
     Press-Hotkey
     Start-Sleep -Milliseconds 800
-    Check 'the hotkey still hides an edge-shown window' (-not [W]::IsWindowVisible($hwnd))
+    Check 'the hotkey hides a pinned peek' (-not [W]::IsWindowVisible($hwnd))
 
     Write-Config 'top'
     [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)

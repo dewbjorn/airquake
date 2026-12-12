@@ -213,7 +213,8 @@ impl QuakeWindow {
         set_foreground(self.hwnd)
     }
 
-    pub fn show(&mut self, cfg: &AppConfig, taskbar: &ITaskbarList, screen: Screen) -> Result<(), QuakeError> {
+    /// `activate` false shows the window without taking focus, for a peek from the screen edge.
+    pub fn show(&mut self, cfg: &AppConfig, taskbar: &ITaskbarList, screen: Screen, activate: bool) -> Result<(), QuakeError> {
         let from = match self.phase {
             Phase::Shown | Phase::Sliding { showing: true, .. } => return Ok(()),
             Phase::Sliding { showing: false, .. } => self.current,
@@ -250,7 +251,10 @@ impl QuakeWindow {
             }
         }
         self.start(from, geometry::axis_pos(self.shown, self.edge), true, cfg)?;
-        set_foreground(self.hwnd)
+        if activate {
+            set_foreground(self.hwnd)?;
+        }
+        Ok(())
     }
 
     pub fn hide(&mut self, cfg: &AppConfig) -> Result<(), QuakeError> {

@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{self, AppConfig, Config, ConfigError, Monitor};
-use crate::edge_trigger::EdgeDwell;
+use crate::edge_trigger::{EdgeDwell, Leave};
 use crate::geometry::{self, Rect, Screen};
 use crate::focus_watch::{self, FocusError, FocusHook, LocationHook, MoveSizeHook};
 use crate::hotkey::{self, Hotkey};
@@ -72,6 +72,9 @@ struct Managed {
     return_to: Option<HWND>,
     drag_start: Option<Rect>,
     edge: EdgeDwell,
+    // shown from the edge without focus; hides when the mouse leaves, until focus pins it
+    peeking: bool,
+    leave: Leave,
 }
 
 struct App {
@@ -362,7 +365,7 @@ impl App {
                 }
             };
             let managed =
-                Managed { cfg: app_cfg, registered, window, pending, return_to: None, drag_start: None, edge: EdgeDwell::default() };
+                Managed { cfg: app_cfg, registered, window, pending, return_to: None, drag_start: None, edge: EdgeDwell::default(), peeking: false, leave: Leave::default() };
             self.apps.push(managed);
         }
         for m in old {
@@ -399,16 +402,69 @@ impl App {
     }
 
     fn on_edge_timer(&mut self) {
-        let due = match self.edge_due(Instant::now()) {
+        let now = Instant::now();
+        let due = match self.edge_due(now) {
             Ok(due) => due,
             Err(e) => return self.report("edge trigger", &e.to_string()),
         };
         for index in due {
-            if let Err(e) = self.toggle(index) {
+            if let Err(e) = self.peek(index) {
                 let name = self.apps[index].cfg.name.clone();
                 self.report(&name, &e.to_string());
             }
         }
+        if let Err(e) = self.end_peeks(now) {
+            self.report("edge trigger", &e.to_string());
+        }
+    }
+
+    /// Slides a window in from the edge without taking focus. A program that is not running yet
+    /// opens the usual way: a new window takes focus anyway.
+    fn peek(&mut self, index: usize) -> Result<(), ActionError> {
+        let m = &mut self.apps[index];
+        let Some(window) = m.window.as_mut().filter(|w| w.is_alive()) else {
+            return self.toggle(index);
+        };
+        let foreground = unsafe { GetForegroundWindow() };
+        let (screen, missing) = screen_for(m.cfg.monitor, (!foreground.is_invalid()).then_some(foreground))?;
+        start_timer(self.hwnd, ANIM_TIMER, 10)?;
+        window.show(&m.cfg, &self.taskbar, screen, false)?;
+        m.peeking = true;
+        m.leave = Leave::default();
+        if let Some(text) = missing {
+            let name = m.cfg.name.clone();
+            self.report(&name, &text);
+        }
+        Ok(())
+    }
+
+    /// Hides peeked windows the mouse has left. Focus never moved to them, so none goes back.
+    fn end_peeks(&mut self, now: Instant) -> Result<(), ActionError> {
+        let (x, y) = win::cursor_pos()?;
+        let mut started = false;
+        for m in &mut self.apps {
+            let Some(window) = &m.window else { continue };
+            match window.kind() {
+                PhaseKind::Hidden | PhaseKind::SlidingOut => m.peeking = false,
+                PhaseKind::SlidingIn => {}
+                PhaseKind::Shown if m.peeking => {
+                    let inside = window.visible_rect()?.contains(x, y);
+                    if m.leave.update(inside, now) {
+                        m.peeking = false;
+                        follow_window(m, &self.config_path, None)?;
+                        if let Some(window) = &mut m.window {
+                            window.hide(&m.cfg)?;
+                            started = true;
+                        }
+                    }
+                }
+                PhaseKind::Shown => {}
+            }
+        }
+        if started {
+            start_timer(self.hwnd, ANIM_TIMER, 10)?;
+        }
+        Ok(())
     }
 
     /// The apps whose edge the cursor has rested on long enough to slide them in.
@@ -508,7 +564,7 @@ impl App {
                 let (screen, missing) = screen_for(m.cfg.monitor, m.return_to)?;
                 warning = missing.map(|text| (m.cfg.name.clone(), text));
                 if let Some(window) = &mut m.window {
-                    window.show(&m.cfg, &self.taskbar, screen)?;
+                    window.show(&m.cfg, &self.taskbar, screen, true)?;
                 }
             }
             ToggleAction::Hide => {
@@ -551,7 +607,7 @@ impl App {
                             problems.push((m.cfg.name.clone(), text));
                         }
                         let mut window = QuakeWindow::adopt(found)?;
-                        let result = window.show(&m.cfg, &self.taskbar, screen);
+                        let result = window.show(&m.cfg, &self.taskbar, screen, true);
                         m.window = Some(window);
                         Ok(result?)
                     });
@@ -622,6 +678,9 @@ impl App {
             let visible = matches!(window.kind(), PhaseKind::Shown | PhaseKind::SlidingIn);
             // focus can come back by a click as well as by the hotkey; either way the window it came
             // from is the one to return to
+            if visible && foreground_pid == window.pid() {
+                m.peeking = false;
+            }
             if visible && foreground_pid == window.pid() && win::window_pid(previous) != window.pid() {
                 if let Some(target) = quake_window::focus_target(previous, Some(window.hwnd())) {
                     m.return_to = Some(target);
@@ -735,7 +794,7 @@ impl App {
                     if let Some(text) = missing {
                         problems.push((m.cfg.name.clone(), text));
                     }
-                    Ok(window.show(&m.cfg, &self.taskbar, screen)?)
+                    Ok(window.show(&m.cfg, &self.taskbar, screen, true)?)
                 });
                 if let Err(e) = shown {
                     problems.push((m.cfg.name.clone(), e.to_string()));

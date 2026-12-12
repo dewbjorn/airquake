@@ -342,7 +342,7 @@ impl SettingsApp {
             ui.end_row();
 
             ui.label("");
-            ui.checkbox(&mut app.show_at_edge, "Show when the mouse rests on the edge");
+            ui.checkbox(&mut app.show_at_edge, "Peek when the mouse rests on the edge");
             ui.end_row();
 
             ui.label("");
