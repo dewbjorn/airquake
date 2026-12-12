@@ -380,8 +380,8 @@ impl SettingsApp {
                 ui.checkbox(&mut app.always_on_top, "Always on top while shown");
                 ui.end_row();
                 if app.dim_pct > 0 {
-                    ui.add_enabled(false, egui::Checkbox::new(&mut true, "Hide when clicking away"))
-                        .on_disabled_hover_text("Always on while dimming: a click on the dimmed area hides the window.");
+                    ui.add_enabled(false, egui::Checkbox::new(&mut false, "Hide when clicking away"))
+                        .on_disabled_hover_text("Off while dimming: only a click on the dimmed area hides the window.");
                 } else {
                     ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
                 }
@@ -391,7 +391,7 @@ impl SettingsApp {
                 ui.end_row();
             });
             if app.dim_pct > 0 {
-                hint(ui, "Hide when clicking away is always on while dimming.");
+                hint(ui, "While dimming, only a click on the dimmed area hides the window.");
             }
         });
         if record_clicked {

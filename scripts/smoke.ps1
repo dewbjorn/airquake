@@ -59,11 +59,11 @@ function Has-Region([IntPtr]$hwnd) {
     [void][W]::DeleteObject($rgn)
     $kind -ne 0
 }
-function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hideTitleBar = 'false', [int]$dim = 0, [string]$atEdge = 'false') {
+function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hideTitleBar = 'false', [int]$dim = 0, [string]$atEdge = 'false', [string]$hideOnFocusLoss = 'false') {
     @"
 { "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
   "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150,
-  "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor, "hide_title_bar": $hideTitleBar,
+  "hide_on_focus_loss": $hideOnFocusLoss, "slide_from": "$edge", "monitor": $monitor, "hide_title_bar": $hideTitleBar,
   "dim_pct": $dim, "show_at_edge": $atEdge } ] }
 "@ | Set-Content -Path $config -Encoding UTF8
 }
@@ -235,7 +235,7 @@ try {
 
     Press-Hotkey
     Start-Sleep -Milliseconds 800
-    Write-Config 'top' '"mouse"' 'false' 50
+    Write-Config 'top' '"mouse"' 'false' 50 'false' 'true'
     [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 500
     Press-Hotkey
@@ -277,7 +277,7 @@ try {
     Start-Sleep -Milliseconds 800
     Check 'dim layer hidden with the window' (-not [W]::IsWindowVisible($dimmer))
 
-    # hide_on_focus_loss is off in this config, so only the dim layer can hide the window here
+    # hide_on_focus_loss is on in this config, and dimming must still keep focus changes from hiding the window
     $before = Start-Process charmap -PassThru
     try {
         $beforeHwnd = [IntPtr]::Zero
@@ -286,6 +286,9 @@ try {
         Focus-Window $beforeHwnd
         Press-Hotkey
         Start-Sleep -Milliseconds 800
+        Focus-Window $beforeHwnd
+        Start-Sleep -Milliseconds 400
+        Check 'focus moving to another window leaves a dimmed window shown' ([W]::IsWindowVisible($hwnd) -and [W]::IsWindowVisible($dimmer))
         [void][W]::GetWindowRect($dimmer, [ref]$dr)
         $spot = New-Object W+POINT
         $spot.X = $dr.Right - 40; $spot.Y = $dr.Bottom - 40

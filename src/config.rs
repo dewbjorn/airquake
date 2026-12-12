@@ -91,9 +91,10 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    /// Dimming makes the rest of the screen a backdrop, and clicking a backdrop dismisses what is in front.
+    /// While dimming, only a click on the dimmed area hides the window, so focus moving to a window
+    /// on an undimmed monitor leaves it shown.
     pub fn hides_on_focus_loss(&self) -> bool {
-        self.hide_on_focus_loss || self.dim_pct > 0
+        self.hide_on_focus_loss && self.dim_pct == 0
     }
 
     pub fn template() -> AppConfig {
@@ -325,10 +326,10 @@ mod tests {
     }
 
     #[test]
-    fn dimming_always_hides_on_focus_loss() {
-        let kept = AppConfig { hide_on_focus_loss: false, ..AppConfig::template() };
-        assert!(!kept.hides_on_focus_loss());
-        assert!(AppConfig { dim_pct: 30, ..kept }.hides_on_focus_loss());
+    fn dimming_turns_off_hiding_on_focus_loss() {
+        let on = AppConfig { hide_on_focus_loss: true, ..AppConfig::template() };
+        assert!(on.hides_on_focus_loss());
+        assert!(!AppConfig { dim_pct: 30, ..on }.hides_on_focus_loss());
     }
 
     #[test]
