@@ -233,7 +233,7 @@ impl QuakeWindow {
                 } else {
                     self.insets
                 };
-                let visible = geometry::shown_rect(screen.work, cfg.width_pct, cfg.height_pct, cfg.slide_from);
+                let visible = geometry::shown_rect(geometry::slide_area(&screen, cfg.slide_from), cfg.width_pct, cfg.height_pct, cfg.slide_from);
                 self.edge = cfg.slide_from;
                 self.monitor = screen.monitor;
                 self.shown = geometry::with_insets(visible, insets);
@@ -393,9 +393,10 @@ pub fn followed_config(cfg: &AppConfig, screen: &Screen, visible: Rect, resized:
         next.monitor = Monitor::Number(screen.number);
     }
     if resized {
+        let area = geometry::slide_area(screen, cfg.slide_from);
         match cfg.slide_from {
-            Edge::Top | Edge::Bottom => next.height_pct = geometry::size_pct(visible.height, screen.work.height),
-            Edge::Left | Edge::Right => next.width_pct = geometry::size_pct(visible.width, screen.work.width),
+            Edge::Top | Edge::Bottom => next.height_pct = geometry::size_pct(visible.height, area.height),
+            Edge::Left | Edge::Right => next.width_pct = geometry::size_pct(visible.width, area.width),
         }
     }
     next
@@ -602,7 +603,8 @@ mod tests {
         let left = AppConfig { slide_from: Edge::Left, ..base.clone() };
         let right = AppConfig { slide_from: Edge::Right, ..base };
         assert_eq!(followed_config(&top, &screen(1), VISIBLE, true), AppConfig { height_pct: 80, ..top.clone() });
-        assert_eq!(followed_config(&bottom, &screen(1), VISIBLE, true), AppConfig { height_pct: 80, ..bottom.clone() });
+        // the taskbar is at the bottom, so a bottom slide measures against the whole monitor height
+        assert_eq!(followed_config(&bottom, &screen(1), VISIBLE, true), AppConfig { height_pct: 77, ..bottom.clone() });
         assert_eq!(followed_config(&left, &screen(1), VISIBLE, true), AppConfig { width_pct: 50, ..left.clone() });
         assert_eq!(followed_config(&right, &screen(1), VISIBLE, true), AppConfig { width_pct: 50, ..right.clone() });
     }

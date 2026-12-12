@@ -149,6 +149,8 @@ try {
     $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($info)
     [void][W]::GetMonitorInfo([W]::MonitorFromPoint($pt, 2), [ref]$info)
     $work = $info.rcWork
+    # the edge a window slides from reaches the monitor edge, covering a taskbar there
+    $mon = $info.rcMonitor
     $ww = $work.Right - $work.Left
     $wh = $work.Bottom - $work.Top
     $wantW = [Math]::Floor($ww * 50 / 100)
@@ -158,7 +160,7 @@ try {
     [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
 
     Check 'visible after first press' ([W]::IsWindowVisible($hwnd))
-    Check "top at work area top (got $($r.Top), want $($work.Top))" ([Math]::Abs($r.Top - $work.Top) -le 2)
+    Check "top at monitor top (got $($r.Top), want $($mon.Top))" ([Math]::Abs($r.Top - $mon.Top) -le 2)
     Check "left centered (got $($r.Left), want $wantL)" ([Math]::Abs($r.Left - $wantL) -le 2)
     Check "width 50% (got $($r.Right - $r.Left), want $wantW)" ([Math]::Abs(($r.Right - $r.Left) - $wantW) -le 2)
     Check "height 50% (got $($r.Bottom - $r.Top), want $wantH)" ([Math]::Abs(($r.Bottom - $r.Top) - $wantH) -le 2)
@@ -367,9 +369,9 @@ try {
         [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
         $midTop = $work.Top + [Math]::Floor(($wh - $wantH) / 2)
         $ok = switch ($edge) {
-            'bottom' { [Math]::Abs($r.Bottom - $work.Bottom) -le 2 -and [Math]::Abs($r.Left - $wantL) -le 2 }
-            'left'   { [Math]::Abs($r.Left - $work.Left) -le 2 -and [Math]::Abs($r.Top - $midTop) -le 2 }
-            'right'  { [Math]::Abs($r.Right - $work.Right) -le 2 -and [Math]::Abs($r.Top - $midTop) -le 2 }
+            'bottom' { [Math]::Abs($r.Bottom - $mon.Bottom) -le 2 -and [Math]::Abs($r.Left - $wantL) -le 2 }
+            'left'   { [Math]::Abs($r.Left - $mon.Left) -le 2 -and [Math]::Abs($r.Top - $midTop) -le 2 }
+            'right'  { [Math]::Abs($r.Right - $mon.Right) -le 2 -and [Math]::Abs($r.Top - $midTop) -le 2 }
         }
         Check "$edge placement (got $($r.Left),$($r.Top),$($r.Right),$($r.Bottom))" $ok
         Check "$edge leaves no clip region after the slide" (-not (Has-Region $hwnd))

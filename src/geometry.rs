@@ -91,6 +91,18 @@ pub fn screen_for_rect(rect: Rect, screens: &[Screen]) -> Option<Screen> {
         .map(|(_, s)| *s)
 }
 
+/// The work area, stretched to the monitor edge the window slides from, so a taskbar on that edge is
+/// covered instead of leaving the window floating above it.
+pub fn slide_area(screen: &Screen, edge: Edge) -> Rect {
+    let (m, w) = (screen.monitor, screen.work);
+    match edge {
+        Edge::Top => Rect { top: m.top, height: w.bottom() - m.top, ..w },
+        Edge::Bottom => Rect { height: m.bottom() - w.top, ..w },
+        Edge::Left => Rect { left: m.left, width: w.right() - m.left, ..w },
+        Edge::Right => Rect { width: m.right() - w.left, ..w },
+    }
+}
+
 pub fn shown_rect(work: Rect, width_pct: u32, height_pct: u32, edge: Edge) -> Rect {
     let width = (i64::from(work.width) * i64::from(width_pct) / 100) as i32;
     let height = (i64::from(work.height) * i64::from(height_pct) / 100) as i32;
@@ -331,6 +343,22 @@ mod tests {
         assert_eq!(shown_rect(WORK, 50, 50, Edge::Bottom), Rect { left: 480, top: 520, width: 960, height: 520 });
         assert_eq!(shown_rect(WORK, 50, 50, Edge::Left), Rect { left: 0, top: 260, width: 960, height: 520 });
         assert_eq!(shown_rect(WORK, 50, 50, Edge::Right), Rect { left: 960, top: 260, width: 960, height: 520 });
+    }
+
+    #[test]
+    fn slide_area_reaches_the_monitor_edge_on_the_slide_side_only() {
+        let bottom_bar = Screen { number: 1, monitor: MONITOR, work: WORK, primary: true };
+        assert_eq!(slide_area(&bottom_bar, Edge::Bottom), MONITOR);
+        assert_eq!(slide_area(&bottom_bar, Edge::Top), WORK);
+        assert_eq!(slide_area(&bottom_bar, Edge::Left), WORK);
+        assert_eq!(slide_area(&bottom_bar, Edge::Right), WORK);
+        let top_bar = Screen { work: Rect { top: 40, ..WORK }, ..bottom_bar };
+        assert_eq!(slide_area(&top_bar, Edge::Top), MONITOR);
+        assert_eq!(slide_area(&top_bar, Edge::Bottom), Rect { top: 40, height: 1040, ..MONITOR });
+        let left_bar = Screen { work: Rect { left: 60, width: 1860, height: 1080, ..WORK }, ..bottom_bar };
+        assert_eq!(slide_area(&left_bar, Edge::Left), MONITOR);
+        assert_eq!(slide_area(&left_bar, Edge::Right), Rect { left: 60, width: 1860, ..MONITOR });
+        assert_eq!(shown_rect(slide_area(&bottom_bar, Edge::Bottom), 50, 85, Edge::Bottom).bottom(), 1080);
     }
 
     #[test]

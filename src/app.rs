@@ -503,7 +503,7 @@ impl App {
             let touching = hidden && !blocked && {
                 let active = (!foreground.is_invalid()).then_some(foreground);
                 let (screen, _) = screen_for(m.cfg.monitor, active)?;
-                let along = geometry::shown_rect(screen.work, m.cfg.width_pct, m.cfg.height_pct, m.cfg.slide_from);
+                let along = geometry::shown_rect(geometry::slide_area(&screen, m.cfg.slide_from), m.cfg.width_pct, m.cfg.height_pct, m.cfg.slide_from);
                 geometry::touches_edge(x, y, screen.monitor, along, m.cfg.slide_from, &monitors)
             };
             if m.edge.update(touching, now) {
