@@ -1,7 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use thiserror::Error;
@@ -101,9 +101,13 @@ pub fn run() -> Result<(), SettingsError> {
 
 enum Status {
     None,
-    Info(String),
+    // shown as a toast above Save that fades out, since it needs nothing from the user
+    Info(String, Instant),
     Error(String),
 }
+
+const TOAST_SHOWN: f32 = 1.8;
+const TOAST_FADE: f32 = 0.4;
 
 struct SettingsApp {
     path: PathBuf,
@@ -133,7 +137,7 @@ impl eframe::App for SettingsApp {
         let wait = if self.recording.is_some() { Duration::from_millis(30) } else { Duration::from_secs(1) };
         ui.ctx().request_repaint_after(wait);
         let bar = egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::symmetric(16, 10));
-        egui::Panel::bottom("bottom").frame(bar).show(ui, |ui| self.bottom_bar(ui));
+        let bar_top = egui::Panel::bottom("bottom").frame(bar).show(ui, |ui| self.bottom_bar(ui)).response.rect.top();
         let side = egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::same(12));
         egui::Panel::left("apps").resizable(false).exact_size(230.0).frame(side).show(ui, |ui| self.app_list(ui));
         let main = egui::Frame::new().fill(theme::BACKGROUND).inner_margin(egui::Margin::symmetric(20, 16));
@@ -147,6 +151,7 @@ impl eframe::App for SettingsApp {
                 });
             }
         });
+        self.toast(ui.ctx(), bar_top);
     }
 }
 
@@ -207,7 +212,7 @@ impl SettingsApp {
                 if self.selected.is_some_and(|i| i >= self.config.apps.len()) {
                     self.selected = None;
                 }
-                self.status = Status::Info("Loaded changes made to config.json outside this window.".into());
+                self.status = Status::Info("Loaded changes made to config.json outside this window.".into(), Instant::now());
             }
             Err(e) => self.status = Status::Error(format!("config.json changed but cannot be read - {e}")),
         }
@@ -398,15 +403,39 @@ impl SettingsApp {
         }
     }
 
+    fn toast(&self, ctx: &egui::Context, bar_top: f32) {
+        let Status::Info(text, at) = &self.status else { return };
+        let age = at.elapsed().as_secs_f32();
+        if age >= TOAST_SHOWN + TOAST_FADE {
+            return;
+        }
+        let opacity = ((TOAST_SHOWN + TOAST_FADE - age) / TOAST_FADE).min(1.0);
+        let above_bar = ctx.content_rect().bottom() - bar_top + 8.0;
+        egui::Area::new(egui::Id::new("toast"))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -above_bar))
+            .show(ctx, |ui| {
+                ui.set_opacity(opacity);
+                egui::Frame::new()
+                    .fill(theme::CARD)
+                    .stroke(egui::Stroke::new(1.0, theme::ACCENT))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| ui.label(text.as_str()));
+            });
+        ctx.request_repaint_after(Duration::from_millis(30));
+    }
+
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        let expected = autostart::run_command(&self.exe);
         ui.horizontal(|ui| {
-            let expected = autostart::run_command(&self.exe);
             let mut enabled = self.autostart_value.as_deref() == Some(expected.as_str());
             if ui.checkbox(&mut enabled, "Start with Windows").changed() {
                 self.set_autostart(enabled, &expected);
             }
             if let Some(other) = self.autostart_value.as_deref().filter(|v| *v != expected) {
-                ui.colored_label(ui.visuals().warn_fg_color, format!("Start with Windows points to {other}"));
+                ui.colored_label(theme::WARN, format!("Start with Windows points to {other}"));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(theme::primary_button("Save").min_size(egui::vec2(96.0, 30.0))).clicked() {
@@ -419,10 +448,7 @@ impl SettingsApp {
                     _ if self.config != self.saved => {
                         ui.colored_label(theme::WARN, "Unsaved changes");
                     }
-                    Status::Info(text) => {
-                        ui.label(egui::RichText::new(text).color(theme::MUTED));
-                    }
-                    Status::None => {}
+                    Status::Info(..) | Status::None => {}
                 }
             });
         });
@@ -461,8 +487,8 @@ impl SettingsApp {
             }
         }
         self.status = match ipc::post_reload() {
-            Ok(()) => Status::Info("Saved. Airquake reloaded the config.".into()),
-            Err(IpcError::NotRunning) => Status::Info("Saved. Airquake is not running, changes apply when it starts.".into()),
+            Ok(()) => Status::Info("Saved. Airquake reloaded the config.".into(), Instant::now()),
+            Err(IpcError::NotRunning) => Status::Info("Saved. Airquake is not running, changes apply when it starts.".into(), Instant::now()),
             Err(e) => Status::Error(format!("Saved, but reload failed - {e}")),
         };
     }
