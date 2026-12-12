@@ -450,13 +450,16 @@ impl App {
     }
 
     fn poll_edges(&mut self, now: Instant) -> Result<(), EdgeError> {
-        for index in self.edge_due(now)? {
+        let Some(cursor) = win::cursor_pos_if_readable().map_err(|e| edge_err("reading the mouse position", e))? else {
+            return Ok(());
+        };
+        for index in self.edge_due(cursor, now)? {
             if let Err(e) = self.peek(index) {
                 let name = self.apps[index].cfg.name.clone();
                 self.report(&name, &e.to_string());
             }
         }
-        self.end_peeks(now)
+        self.end_peeks(cursor, now)
     }
 
     /// Slides a window in from the edge without taking focus. A program that is not running yet
@@ -480,8 +483,7 @@ impl App {
     }
 
     /// Hides peeked windows the mouse has left. Focus never moved to them, so none goes back.
-    fn end_peeks(&mut self, now: Instant) -> Result<(), EdgeError> {
-        let (x, y) = win::cursor_pos().map_err(|e| edge_err("reading the mouse position", e))?;
+    fn end_peeks(&mut self, (x, y): (i32, i32), now: Instant) -> Result<(), EdgeError> {
         let mut started = false;
         for m in &mut self.apps {
             let Some(window) = &m.window else { continue };
@@ -509,8 +511,7 @@ impl App {
     }
 
     /// The apps whose edge the cursor has rested on long enough to slide them in.
-    fn edge_due(&mut self, now: Instant) -> Result<Vec<usize>, EdgeError> {
-        let (x, y) = win::cursor_pos().map_err(|e| edge_err("reading the mouse position", e))?;
+    fn edge_due(&mut self, (x, y): (i32, i32), now: Instant) -> Result<Vec<usize>, EdgeError> {
         let screens = win::screens().map_err(|e| edge_err("listing monitors", e))?;
         let monitors: Vec<Rect> = screens.iter().map(|s| s.monitor).collect();
         let button_down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|&vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0);

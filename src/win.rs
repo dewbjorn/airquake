@@ -228,6 +228,20 @@ pub fn cursor_pos() -> windows::core::Result<(i32, i32)> {
     Ok((point.x, point.y))
 }
 
+/// None while input is on the secure desktop (a UAC prompt, the lock screen): Windows denies
+/// every process on the normal desktop the cursor then, and gives it back once the prompt closes.
+pub fn cursor_pos_if_readable() -> windows::core::Result<Option<(i32, i32)>> {
+    unless_denied(cursor_pos())
+}
+
+fn unless_denied<T>(result: windows::core::Result<T>) -> windows::core::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.code() == E_ACCESSDENIED => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// A game, video or presentation filling its whole monitor. The desktop also fills it, but is not one.
 pub fn is_fullscreen(hwnd: HWND) -> windows::core::Result<bool> {
     if hwnd.is_invalid() || hwnd == unsafe { GetShellWindow() } {
@@ -270,6 +284,21 @@ mod tests {
         assert!(!all.is_empty());
         assert!(all.iter().any(|s| s.primary));
         assert!(all.contains(&screen_at_cursor().unwrap()));
+    }
+
+    #[test]
+    fn denied_reads_as_unreadable() {
+        assert_eq!(unless_denied::<i32>(Err(E_ACCESSDENIED.into())), Ok(None));
+    }
+
+    #[test]
+    fn other_errors_stay_errors() {
+        assert_eq!(unless_denied::<i32>(Err(E_UNEXPECTED.into())), Err(E_UNEXPECTED.into()));
+    }
+
+    #[test]
+    fn values_pass_through() {
+        assert_eq!(unless_denied(Ok(3)), Ok(Some(3)));
     }
 
     #[test]
