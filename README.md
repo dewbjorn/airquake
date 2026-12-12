@@ -16,6 +16,7 @@ Airquake turns any Windows program into a drop-down window, like the console in 
 - Can peek in when the mouse rests on that edge, and hide again when the mouse leaves. Clicking a peek keeps it open.
 - Shows on a monitor you choose, the one under the mouse, or the one with the active window.
 - Keeps the size you drag the window to and the monitor you move it to.
+- When the window slides away, focus goes back to the window you were using.
 - Optionally hides when you click elsewhere, stays on top, stays out of the taskbar, and hides the title bar.
 - Can dim the rest of the screen while the window is shown.
 - Configured in a settings window. Can start with Windows.
@@ -43,6 +44,6 @@ cargo build --release   # target/x86_64-pc-windows-gnu/release/airquake.exe
 cargo test              # runs the tests on Windows through WSL interop
 ```
 
-`scripts/smoke.ps1` drives the real app end to end: it presses hotkeys, records one in the settings window, drags window edges and moves windows between monitors. Copy the exe to a Windows folder and run it there with Airquake closed.
+`scripts/smoke.ps1` drives the real app end to end: it presses hotkeys, records one in the settings window, drags window edges, moves windows between monitors, and checks focus return, dimming, edge peeks and two windows of one program. Copy the exe to a Windows folder and run it there with Airquake closed.
 
-GitHub Actions builds the releases. Push a tag that matches the version in `Cargo.toml`, like `v0.1.0`.
+GitHub Actions builds the releases from tags. Bump the version in `Cargo.toml`, run `cargo update -p airquake --offline`, commit it as `Release X.Y.Z`, then push the commit and its tag together with `git push --atomic origin main vX.Y.Z`. The workflow skips the `main` run for release commits, since the tag run tests the same code.
