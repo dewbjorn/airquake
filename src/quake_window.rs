@@ -95,6 +95,7 @@ pub struct QuakeWindow {
     clipped: bool,
     dim: Option<DimLayer>,
     dim_pct: u32,
+    dim_monitor: Rect,
     on_top: bool,
 }
 
@@ -141,6 +142,7 @@ impl QuakeWindow {
             clipped: false,
             dim: None,
             dim_pct: 0,
+            dim_monitor: Rect::default(),
             on_top: false,
         })
     }
@@ -169,6 +171,23 @@ impl QuakeWindow {
         self.current = geometry::axis_pos(self.shown, self.edge);
         if let Some(layer) = &self.dim {
             layer.cover(self.monitor, self.hwnd, self.on_top)?;
+            self.dim_monitor = self.monitor;
+        }
+        Ok(())
+    }
+
+    /// Moves the dim layer to the monitor the shown window is on now.
+    pub fn follow_dim(&mut self) -> windows::core::Result<()> {
+        let Some(layer) = &self.dim else { return Ok(()) };
+        if !matches!(self.phase, Phase::Shown) {
+            return Ok(());
+        }
+        let Some(screen) = geometry::screen_for_rect(self.visible_rect()?, &win::screens()?) else {
+            return Ok(());
+        };
+        if screen.monitor != self.dim_monitor {
+            layer.cover(screen.monitor, self.hwnd, self.on_top)?;
+            self.dim_monitor = screen.monitor;
         }
         Ok(())
     }
@@ -256,6 +275,7 @@ impl QuakeWindow {
         };
         layer.set_alpha(0)?;
         layer.cover(self.monitor, self.hwnd, cfg.always_on_top)?;
+        self.dim_monitor = self.monitor;
         self.dim = Some(layer);
         Ok(())
     }

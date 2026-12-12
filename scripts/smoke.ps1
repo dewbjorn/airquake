@@ -254,6 +254,23 @@ try {
         Check 'the window stays in front of the dim layer' ([W]::GetForegroundWindow() -eq $hwnd)
         # GW_HWNDNEXT walks down the z-order, so the layer must come straight after the window
         Check 'the dim layer sits right under the window' ([W]::GetWindow($hwnd, 2) -eq $dimmer)
+        Add-Type -AssemblyName System.Windows.Forms
+        if ([System.Windows.Forms.Screen]::AllScreens.Count -gt 1) {
+            $moved = $false
+            foreach ($arrow in 0x27, 0x25) {
+                Move-To-Next-Monitor $arrow
+                Start-Sleep -Milliseconds 800
+                [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+                $now = [System.Windows.Forms.Screen]::FromPoint((New-Object System.Drawing.Point(($r.Left + 10), ($r.Top + 10))))
+                if ($now.Bounds.Left -ne $mon.Left -or $now.Bounds.Top -ne $mon.Top) { $moved = $true; break }
+            }
+            Check 'Win+Shift+Arrow moved the dimmed window to another monitor' $moved
+            [void][W]::GetWindowRect($dimmer, [ref]$dr)
+            $nb = $now.Bounds
+            Check "the dim layer followed it (got $($dr.Left),$($dr.Top),$($dr.Right),$($dr.Bottom), want $($nb.Left),$($nb.Top),$($nb.Right),$($nb.Bottom))" ($dr.Left -eq $nb.Left -and $dr.Top -eq $nb.Top -and $dr.Right -eq $nb.Right -and $dr.Bottom -eq $nb.Bottom)
+        } else {
+            Write-Host 'SKIP dim layer following: only one monitor connected'
+        }
     }
     Press-Hotkey
     Start-Sleep -Milliseconds 800

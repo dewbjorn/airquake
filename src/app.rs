@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::{self, AppConfig, Config, ConfigError, Monitor};
 use crate::edge_trigger::EdgeDwell;
 use crate::geometry::{self, Rect, Screen};
-use crate::focus_watch::{self, FocusError, FocusHook, MoveSizeHook};
+use crate::focus_watch::{self, FocusError, FocusHook, LocationHook, MoveSizeHook};
 use crate::hotkey::{self, Hotkey};
 use crate::ipc::{self, IpcError};
 use crate::quake_window::{self, PhaseKind, QuakeError, QuakeWindow, ToggleAction};
@@ -135,6 +135,7 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     unsafe { taskbar.HrInit()? };
     let _focus = FocusHook::install(hwnd)?;
     let _move_size = MoveSizeHook::install(hwnd)?;
+    let _location = LocationHook::install(hwnd)?;
     install_panic_hook();
     let last_foreground = unsafe { GetForegroundWindow() };
     let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None, last_foreground, edge_timer: false };
@@ -216,6 +217,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::Tray(lparam) => app.on_tray(lparam),
             Event::OpenSettings => app.on_open_settings(),
             Event::MoveSize { started, hwnd } => app.on_move_size(started, hwnd),
+            Event::Location(hwnd) => app.on_location(hwnd),
             Event::TaskbarCreated => {
                 if let Err(e) = app.tray.readd() {
                     win::error_box("Airquake", &format!("could not re-add the tray icon: {e}"));
@@ -240,6 +242,7 @@ enum Event {
     Tray(LPARAM),
     OpenSettings,
     MoveSize { started: bool, hwnd: HWND },
+    Location(HWND),
     TaskbarCreated,
     Dispatch,
 }
@@ -259,6 +262,7 @@ fn route(msg: &MSG, main: HWND) -> Event {
         ipc::WM_APP_TRAY => Event::Tray(msg.lParam),
         ipc::WM_APP_TASKBAR_CREATED => Event::TaskbarCreated,
         ipc::WM_APP_OPEN_SETTINGS => Event::OpenSettings,
+        ipc::WM_APP_LOCATION => Event::Location(HWND(msg.lParam.0 as *mut c_void)),
         ipc::WM_APP_MOVE_SIZE => Event::MoveSize {
             started: msg.wParam.0 as u32 == EVENT_SYSTEM_MOVESIZESTART,
             hwnd: HWND(msg.lParam.0 as *mut c_void),
@@ -643,6 +647,16 @@ impl App {
         }
     }
 
+    fn on_location(&mut self, hwnd: HWND) {
+        let Some(m) = self.apps.iter_mut().find(|m| m.window.as_ref().is_some_and(|w| w.hwnd() == hwnd)) else {
+            return;
+        };
+        if let Some(Err(e)) = m.window.as_mut().map(QuakeWindow::follow_dim) {
+            let name = m.cfg.name.clone();
+            self.report(&name, &format!("could not move the dim layer: {e}"));
+        }
+    }
+
     fn on_move_size(&mut self, started: bool, hwnd: HWND) {
         let Some(m) = self.apps.iter_mut().find(|m| m.window.as_ref().is_some_and(|w| w.hwnd() == hwnd)) else {
             return;
@@ -781,6 +795,8 @@ mod tests {
         assert_eq!(route(&msg(main, WM_TIMER, ANIM_TIMER), main), Event::AnimTimer);
         assert_eq!(route(&msg(main, WM_TIMER, LAUNCH_TIMER), main), Event::LaunchTimer);
         assert_eq!(route(&msg(main, WM_TIMER, EDGE_TIMER), main), Event::EdgeTimer);
+        let moved = MSG { lParam: LPARAM(42), ..msg(main, ipc::WM_APP_LOCATION, 0) };
+        assert_eq!(route(&moved, main), Event::Location(HWND(42 as *mut c_void)));
     }
 
     #[test]
