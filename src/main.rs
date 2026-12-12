@@ -11,6 +11,7 @@ mod hotkey;
 mod ipc;
 mod quake_window;
 mod recorder;
+mod settings_theme;
 mod settings_ui;
 mod tray;
 mod win;

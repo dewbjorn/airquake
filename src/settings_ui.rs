@@ -12,6 +12,7 @@ use crate::geometry::Screen;
 use crate::hotkey::Hotkey;
 use crate::ipc::{self, IpcError};
 use crate::recorder::{Outcome, RecordingProcess};
+use crate::settings_theme::{self as theme, card, hint};
 use crate::win;
 
 #[derive(Debug, Error)]
@@ -70,7 +71,8 @@ pub fn run() -> Result<(), SettingsError> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Airquake settings")
             .with_icon(window_icon()?)
-            .with_inner_size([760.0, 520.0]),
+            .with_inner_size([900.0, 800.0])
+            .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
     let app = SettingsApp {
@@ -86,7 +88,14 @@ pub fn run() -> Result<(), SettingsError> {
         screens,
         recording: None,
     };
-    eframe::run_native("Airquake settings", options, Box::new(move |_cc| Ok(Box::new(app))))?;
+    eframe::run_native(
+        "Airquake settings",
+        options,
+        Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )?;
     Ok(())
 }
 
@@ -123,12 +132,19 @@ impl eframe::App for SettingsApp {
         self.update_recording(focused);
         let wait = if self.recording.is_some() { Duration::from_millis(30) } else { Duration::from_secs(1) };
         ui.ctx().request_repaint_after(wait);
-        egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
-        egui::Panel::left("apps").resizable(false).default_size(200.0).show(ui, |ui| self.app_list(ui));
-        egui::CentralPanel::default().show(ui, |ui| match self.selected {
-            Some(index) => self.app_form(ui, index),
+        let bar = egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::symmetric(16, 10));
+        egui::Panel::bottom("bottom").frame(bar).show(ui, |ui| self.bottom_bar(ui));
+        let side = egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::same(12));
+        egui::Panel::left("apps").resizable(false).exact_size(230.0).frame(side).show(ui, |ui| self.app_list(ui));
+        let main = egui::Frame::new().fill(theme::BACKGROUND).inner_margin(egui::Margin::symmetric(20, 16));
+        egui::CentralPanel::default().frame(main).show(ui, |ui| match self.selected {
+            Some(index) => {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.app_form(ui, index));
+            }
             None => {
-                ui.label("Select an app or click Add.");
+                ui.centered_and_justified(|ui| {
+                    ui.label(egui::RichText::new("Select an app on the left, or add one.").color(theme::MUTED));
+                });
             }
         });
     }
@@ -198,19 +214,18 @@ impl SettingsApp {
     }
 
     fn app_list(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("APPS").size(11.5).strong().color(theme::MUTED));
+        ui.add_space(2.0);
         for (index, app) in self.config.apps.iter().enumerate() {
             let flagged = self.errors.iter().any(|e| e.app_index == index);
-            let off = if app.enabled { "" } else { " (off)" };
-            let flag = if flagged { " (!)" } else { "" };
-            let label = format!("{}{off}{flag}", app.name);
-            if ui.selectable_label(self.selected == Some(index), label).clicked() {
+            if app_row(ui, app, self.selected == Some(index), flagged).clicked() {
                 self.selected = Some(index);
                 self.recording = None;
             }
         }
-        ui.separator();
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Add").clicked() {
+            if ui.button("+ Add").clicked() {
                 self.config.apps.push(AppConfig::template());
                 self.selected = Some(self.config.apps.len() - 1);
             }
@@ -230,143 +245,154 @@ impl SettingsApp {
         let listening = self.recording.as_ref().filter(|r| r.index == index).and_then(|r| r.process.state().ok()).filter(|s| s.outcome.is_none());
         let mut record_clicked = false;
         let app = &mut self.config.apps[index];
-        egui::Grid::new("form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            ui.label("");
-            ui.checkbox(&mut app.enabled, "Enabled");
-            ui.end_row();
-
-            ui.label("Name");
-            ui.vertical(|ui| {
-                ui.text_edit_singleline(&mut app.name);
-                field_error(ui, &errors, index, "name");
+        ui.horizontal(|ui| {
+            let title = if app.name.trim().is_empty() { "New app" } else { app.name.as_str() };
+            ui.heading(egui::RichText::new(title).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.checkbox(&mut app.enabled, "Enabled");
             });
-            ui.end_row();
+        });
+        ui.add_space(4.0);
 
-            ui.label("Program");
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    let mut text = app.exe.display().to_string();
-                    if ui.text_edit_singleline(&mut text).changed() {
-                        app.exe = PathBuf::from(text);
-                    }
-                    if ui.button("Browse...").clicked() {
-                        if let Some(picked) = rfd::FileDialog::new().add_filter("Programs", &["exe"]).pick_file() {
-                            app.exe = picked;
+        card(ui, "Program", |ui| {
+            form_grid(ui, "program", |ui| {
+                ui.label("Name");
+                ui.vertical(|ui| {
+                    ui.text_edit_singleline(&mut app.name);
+                    field_error(ui, &errors, index, "name");
+                });
+                ui.end_row();
+
+                ui.label("Program");
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let mut text = app.exe.display().to_string();
+                        if ui.add(egui::TextEdit::singleline(&mut text).desired_width(250.0)).changed() {
+                            app.exe = PathBuf::from(text);
                         }
+                        if ui.button("Browse...").clicked() {
+                            if let Some(picked) = rfd::FileDialog::new().add_filter("Programs", &["exe"]).pick_file() {
+                                app.exe = picked;
+                            }
+                        }
+                    });
+                    field_error(ui, &errors, index, "exe");
+                });
+                ui.end_row();
+
+                ui.label("Arguments");
+                ui.text_edit_singleline(&mut app.args);
+                ui.end_row();
+
+                ui.label("Window title");
+                ui.vertical(|ui| {
+                    ui.text_edit_singleline(&mut app.title);
+                    hint(ui, "Optional. Picks which open window to use, e.g. tmux, when a program has several.");
+                });
+                ui.end_row();
+
+                ui.label("Hotkey");
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        match listening {
+                            Some(state) => {
+                                let mut shown = format!("{}...", state.held.prefix());
+                                ui.add_enabled(false, hotkey_field(&mut shown));
+                            }
+                            None => {
+                                ui.add(hotkey_field(&mut app.hotkey));
+                            }
+                        }
+                        record_clicked = if listening.is_some() {
+                            ui.button("Cancel").clicked()
+                        } else {
+                            ui.add(theme::primary_button("Record")).clicked()
+                        };
+                    });
+                    let text = if listening.is_some() {
+                        "Press the keys now, e.g. Ctrl+Alt+`. Esc cancels."
+                    } else {
+                        "Click Record and press the keys, or type them, e.g. Ctrl+Alt+Backquote."
+                    };
+                    hint(ui, text);
+                    field_error(ui, &errors, index, "hotkey");
+                });
+                ui.end_row();
+            });
+        });
+        ui.add_space(8.0);
+
+        card(ui, "Placement", |ui| {
+            form_grid(ui, "placement", |ui| {
+                ui.label("Monitor");
+                let current = monitors.iter().find(|(m, _)| *m == app.monitor).map_or("", |(_, label)| label.as_str());
+                egui::ComboBox::from_id_salt("monitor").selected_text(current).show_ui(ui, |ui| {
+                    for (monitor, label) in &monitors {
+                        ui.selectable_value(&mut app.monitor, *monitor, label);
                     }
                 });
-                field_error(ui, &errors, index, "exe");
-            });
-            ui.end_row();
+                ui.end_row();
 
-            ui.label("Arguments");
-            ui.text_edit_singleline(&mut app.args);
-            ui.end_row();
-
-            ui.label("Window title");
-            ui.vertical(|ui| {
-                ui.text_edit_singleline(&mut app.title);
-                ui.small("Optional. Picks which open window to use, e.g. tmux, when a program has several");
-            });
-            ui.end_row();
-
-            ui.label("Hotkey");
-            ui.vertical(|ui| {
+                ui.label("Slide from");
                 ui.horizontal(|ui| {
-                    match listening {
-                        Some(state) => {
-                            let mut shown = format!("{}...", state.held.prefix());
-                            ui.add_enabled(false, egui::TextEdit::singleline(&mut shown));
-                        }
-                        None => {
-                            ui.text_edit_singleline(&mut app.hotkey);
-                        }
+                    for (edge, label) in EDGES {
+                        ui.selectable_value(&mut app.slide_from, edge, label);
                     }
-                    let label = if listening.is_some() { "Cancel" } else { "Record" };
-                    record_clicked = ui.button(label).clicked();
                 });
-                let hint = if listening.is_some() {
-                    "Press the keys now, e.g. Ctrl+Alt+`. Esc cancels."
+                ui.end_row();
+
+                ui.label("Width");
+                ui.vertical(|ui| {
+                    ui.add(egui::Slider::new(&mut app.width_pct, 10..=100).suffix("%"));
+                    field_error(ui, &errors, index, "width_pct");
+                });
+                ui.end_row();
+
+                ui.label("Height");
+                ui.vertical(|ui| {
+                    ui.add(egui::Slider::new(&mut app.height_pct, 10..=100).suffix("%"));
+                    field_error(ui, &errors, index, "height_pct");
+                });
+                ui.end_row();
+            });
+        });
+        ui.add_space(8.0);
+
+        card(ui, "Behavior", |ui| {
+            form_grid(ui, "behavior", |ui| {
+                ui.label("Slide duration");
+                ui.vertical(|ui| {
+                    ui.add(egui::Slider::new(&mut app.animation_ms, 0..=1000).suffix(" ms"));
+                    field_error(ui, &errors, index, "animation_ms");
+                });
+                ui.end_row();
+
+                ui.label("Dim behind");
+                ui.vertical(|ui| {
+                    ui.add(egui::Slider::new(&mut app.dim_pct, 0..=80).suffix("%"));
+                    field_error(ui, &errors, index, "dim_pct");
+                });
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            egui::Grid::new("switches").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
+                ui.checkbox(&mut app.show_at_edge, "Peek when the mouse rests on the edge");
+                ui.checkbox(&mut app.always_on_top, "Always on top while shown");
+                ui.end_row();
+                if app.dim_pct > 0 {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut true, "Hide when clicking away"))
+                        .on_disabled_hover_text("Always on while dimming: a click on the dimmed area hides the window.");
                 } else {
-                    "Click Record and press the keys, or type them, e.g. Ctrl+Alt+Backquote"
-                };
-                ui.small(hint);
-                field_error(ui, &errors, index, "hotkey");
-            });
-            ui.end_row();
-
-            ui.label("Monitor");
-            let current = monitors.iter().find(|(m, _)| *m == app.monitor).map_or("", |(_, label)| label.as_str());
-            egui::ComboBox::from_id_salt("monitor").selected_text(current).show_ui(ui, |ui| {
-                for (monitor, label) in &monitors {
-                    ui.selectable_value(&mut app.monitor, *monitor, label);
+                    ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
                 }
+                ui.checkbox(&mut app.hide_from_taskbar, "Hide from taskbar");
+                ui.end_row();
+                ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
+                ui.end_row();
             });
-            ui.end_row();
-
-            ui.label("Slide from");
-            let current = EDGES.iter().find(|(e, _)| *e == app.slide_from).map_or("", |(_, label)| *label);
-            egui::ComboBox::from_id_salt("slide_from").selected_text(current).show_ui(ui, |ui| {
-                for (edge, label) in EDGES {
-                    ui.selectable_value(&mut app.slide_from, edge, label);
-                }
-            });
-            ui.end_row();
-
-            ui.label("Width");
-            ui.vertical(|ui| {
-                ui.add(egui::Slider::new(&mut app.width_pct, 10..=100).suffix("%"));
-                field_error(ui, &errors, index, "width_pct");
-            });
-            ui.end_row();
-
-            ui.label("Height");
-            ui.vertical(|ui| {
-                ui.add(egui::Slider::new(&mut app.height_pct, 10..=100).suffix("%"));
-                field_error(ui, &errors, index, "height_pct");
-            });
-            ui.end_row();
-
-            ui.label("Slide duration");
-            ui.vertical(|ui| {
-                ui.add(egui::Slider::new(&mut app.animation_ms, 0..=1000).suffix(" ms"));
-                field_error(ui, &errors, index, "animation_ms");
-            });
-            ui.end_row();
-
-            ui.label("Dim behind");
-            ui.vertical(|ui| {
-                ui.add(egui::Slider::new(&mut app.dim_pct, 0..=80).suffix("%"));
-                field_error(ui, &errors, index, "dim_pct");
-            });
-            ui.end_row();
-
-            ui.label("");
-            ui.checkbox(&mut app.show_at_edge, "Peek when the mouse rests on the edge");
-            ui.end_row();
-
-            ui.label("");
             if app.dim_pct > 0 {
-                ui.horizontal(|ui| {
-                    ui.add_enabled(false, egui::Checkbox::new(&mut true, "Hide when clicking away"));
-                    ui.small("Always on while dimming");
-                });
-            } else {
-                ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
+                hint(ui, "Hide when clicking away is always on while dimming.");
             }
-            ui.end_row();
-
-            ui.label("");
-            ui.checkbox(&mut app.always_on_top, "Always on top while shown");
-            ui.end_row();
-
-            ui.label("");
-            ui.checkbox(&mut app.hide_from_taskbar, "Hide from taskbar");
-            ui.end_row();
-
-            ui.label("");
-            ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
-            ui.end_row();
         });
         if record_clicked {
             self.toggle_recording(index);
@@ -384,17 +410,20 @@ impl SettingsApp {
                 ui.colored_label(ui.visuals().warn_fg_color, format!("Start with Windows points to {other}"));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Save").clicked() {
+                if ui.add(theme::primary_button("Save")).clicked() {
                     self.save();
                 }
                 match &self.status {
-                    Status::None => {}
-                    Status::Info(text) => {
-                        ui.label(text);
-                    }
                     Status::Error(text) => {
-                        ui.colored_label(ui.visuals().error_fg_color, text);
+                        ui.colored_label(theme::ERROR, text);
                     }
+                    _ if self.config != self.saved => {
+                        ui.colored_label(theme::WARN, "Unsaved changes");
+                    }
+                    Status::Info(text) => {
+                        ui.label(egui::RichText::new(text).color(theme::MUTED));
+                    }
+                    Status::None => {}
                 }
             });
         });
@@ -414,7 +443,7 @@ impl SettingsApp {
 
     fn save(&mut self) {
         if let Err(errors) = config::validate(&self.config, config::exe_exists) {
-            self.status = Status::Error(format!("Not saved. Fix {} problem(s) marked (!).", errors.len()));
+            self.status = Status::Error(format!("Not saved. Fix {} problem(s) marked in red.", errors.len()));
             self.errors = errors;
             return;
         }
@@ -500,8 +529,49 @@ fn normalize_hotkeys(config: &mut Config) {
 
 fn field_error(ui: &mut egui::Ui, errors: &[FieldError], index: usize, field: &str) {
     for e in errors.iter().filter(|e| e.app_index == index && e.field == field) {
-        ui.colored_label(ui.visuals().error_fg_color, &e.message);
+        ui.label(egui::RichText::new(&e.message).small().color(theme::ERROR));
     }
+}
+
+fn hotkey_field(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).desired_width(250.0).font(egui::TextStyle::Monospace)
+}
+
+fn form_grid(ui: &mut egui::Ui, id: &str, add_rows: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id).num_columns(2).min_col_width(110.0).spacing([16.0, 7.0]).show(ui, add_rows);
+}
+
+/// One app in the list: its name over its hotkey. Named after the app alone for screen readers,
+/// which is also how the smoke test finds it.
+fn app_row(ui: &mut egui::Ui, app: &AppConfig, selected: bool, flagged: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &app.name));
+    let painter = ui.painter();
+    let fill = if selected {
+        theme::SELECTED
+    } else if response.hovered() {
+        theme::CARD
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    painter.rect_filled(rect, egui::CornerRadius::same(6), fill);
+    if selected {
+        let bar = egui::Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 8.0), egui::vec2(3.0, rect.height() - 16.0));
+        painter.rect_filled(bar, egui::CornerRadius::same(2), theme::ACCENT);
+    }
+    let left = rect.left() + 14.0;
+    let name_color = if app.enabled { theme::TEXT } else { theme::MUTED };
+    let name = if app.name.trim().is_empty() { "New app" } else { app.name.as_str() };
+    painter.text(egui::pos2(left, rect.top() + 15.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(14.0), name_color);
+    let hotkey = if app.hotkey.trim().is_empty() { "No hotkey" } else { app.hotkey.as_str() };
+    painter.text(egui::pos2(left, rect.top() + 32.0), egui::Align2::LEFT_CENTER, hotkey, egui::FontId::monospace(11.5), theme::MUTED);
+    let right = egui::pos2(rect.right() - 12.0, rect.center().y);
+    if flagged {
+        painter.circle_filled(right, 4.0, theme::ERROR);
+    } else if !app.enabled {
+        painter.text(right, egui::Align2::RIGHT_CENTER, "Off", egui::FontId::proportional(11.5), theme::MUTED);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]
