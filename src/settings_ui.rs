@@ -309,7 +309,7 @@ impl SettingsApp {
                     let text = if listening.is_some() {
                         "Press the keys now, e.g. Ctrl+Alt+`. Esc cancels."
                     } else {
-                        "Click Record and press the keys, or type them, e.g. Ctrl+Alt+Backquote."
+                        "Click Record and press the keys"
                     };
                     hint(ui, text);
                     field_error(ui, &errors, index, "hotkey");
