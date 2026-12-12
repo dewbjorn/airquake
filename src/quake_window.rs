@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::{AppConfig, Monitor};
 use crate::dim::DimLayer;
 use crate::geometry::{self, Edge, Insets, Rect, Screen, Slide};
+use crate::shell_worker::ShellWorker;
 use crate::win;
 
 #[derive(Debug, Error)]
@@ -125,7 +126,7 @@ impl QuakeWindow {
                 // frame_insets or set_transitions failed after we already un-zoomed the window above; put it back
                 // the way it was found before reporting the root-cause error.
                 if let Some(saved) = take_saved(key) {
-                    let _ = restore(&saved);
+                    let _ = restore(&saved, add_tab);
                 }
                 return Err(e.into());
             }
@@ -239,7 +240,7 @@ impl QuakeWindow {
     }
 
     /// `activate` false shows the window without taking focus, for a peek from the screen edge.
-    pub fn show(&mut self, cfg: &AppConfig, taskbar: &ITaskbarList, screen: Screen, activate: bool) -> Result<(), QuakeError> {
+    pub fn show(&mut self, cfg: &AppConfig, shell: &ShellWorker, screen: Screen, activate: bool) -> Result<(), QuakeError> {
         let from = match self.phase {
             Phase::Shown | Phase::Sliding { showing: true, .. } => return Ok(()),
             Phase::Sliding { showing: false, .. } => self.current,
@@ -269,7 +270,7 @@ impl QuakeWindow {
             }
         };
         if cfg.hide_from_taskbar {
-            unsafe { taskbar.DeleteTab(self.hwnd)? };
+            shell.delete_tab(self.hwnd, &cfg.name);
             let key = self.hwnd.0 as isize;
             if let Some(saved) = lock_saved().iter_mut().find(|s| s.hwnd == key) {
                 saved.tab_deleted = true;
@@ -397,9 +398,13 @@ impl QuakeWindow {
         Ok(())
     }
 
-    pub fn release(self) -> Result<(), QuakeError> {
+    pub fn release(self, shell: &ShellWorker, name: &str) -> Result<(), QuakeError> {
+        let readd_tab = |hwnd| {
+            shell.add_tab(hwnd, name);
+            Ok(())
+        };
         match take_saved(self.hwnd.0 as isize) {
-            Some(saved) => Ok(restore(&saved)?),
+            Some(saved) => Ok(restore(&saved, readd_tab)?),
             None => Ok(()),
         }
     }
@@ -466,7 +471,7 @@ fn set_foreground(hwnd: HWND) -> Result<(), QuakeError> {
     }
 }
 
-fn restore(saved: &Saved) -> windows::core::Result<()> {
+fn restore(saved: &Saved, readd_tab: impl FnOnce(HWND) -> windows::core::Result<()>) -> windows::core::Result<()> {
     let hwnd = HWND(saved.hwnd as *mut c_void);
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
@@ -483,7 +488,7 @@ fn restore(saved: &Saved) -> windows::core::Result<()> {
         let zorder_result = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, flags);
         // Windows remembers DeleteTab even when the window is hidden and shown again, which
         // keeps it out of the taskbar and Alt+Tab, so the tab has to be added back explicitly
-        let tab_result = if saved.tab_deleted { add_tab(hwnd) } else { Ok(()) };
+        let tab_result = if saved.tab_deleted { readd_tab(hwnd) } else { Ok(()) };
         transitions_result?;
         region_result?;
         style_result?;
@@ -528,7 +533,7 @@ fn set_style(hwnd: HWND, style: isize) -> windows::core::Result<()> {
 
 pub fn restore_all() -> Vec<windows::core::Error> {
     let saved: Vec<Saved> = lock_saved().drain(..).collect();
-    saved.iter().filter_map(|s| restore(s).err()).collect()
+    saved.iter().filter_map(|s| restore(s, add_tab).err()).collect()
 }
 
 #[cfg(test)]

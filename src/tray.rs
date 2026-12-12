@@ -75,30 +75,16 @@ impl Tray {
     }
 
     pub fn readd(&self) -> windows::core::Result<()> {
-        notify(NIM_ADD, &self.data())
+        self.toaster().readd()
     }
 
     fn data(&self) -> NOTIFYICONDATAW {
-        let mut data = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: ICON_ID,
-            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-            uCallbackMessage: ipc::WM_APP_TRAY,
-            hIcon: self.icon,
-            ..Default::default()
-        };
-        copy_wide(&mut data.szTip, "Airquake");
-        data
+        self.toaster().data()
     }
 
-    pub fn error(&self, title: &str, text: &str) -> windows::core::Result<()> {
-        let mut data = self.data();
-        data.uFlags = NIF_INFO;
-        data.dwInfoFlags = NIIF_ERROR;
-        copy_wide(&mut data.szInfoTitle, title);
-        copy_wide(&mut data.szInfo, text);
-        notify(NIM_MODIFY, &data)
+    /// The icon stays valid until the Tray is dropped, so the Toaster must not outlive it.
+    pub fn toaster(&self) -> Toaster {
+        Toaster { hwnd: self.hwnd.0 as isize, icon: self.icon.0 as isize }
     }
 
     pub fn show_menu(&self) -> windows::core::Result<Option<MenuCommand>> {
@@ -133,6 +119,43 @@ impl Tray {
             PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0))?;
             Ok(MenuCommand::from_id(picked.0 as usize))
         }
+    }
+}
+
+/// Shows tray notifications from another thread: window and icon handles are plain numbers,
+/// usable from any thread, but HWND and HICON are not Send.
+#[derive(Debug, Clone, Copy)]
+pub struct Toaster {
+    hwnd: isize,
+    icon: isize,
+}
+
+impl Toaster {
+    pub fn readd(self) -> windows::core::Result<()> {
+        notify(NIM_ADD, &self.data())
+    }
+
+    pub fn error(self, title: &str, text: &str) -> windows::core::Result<()> {
+        let mut data = self.data();
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_ERROR;
+        copy_wide(&mut data.szInfoTitle, title);
+        copy_wide(&mut data.szInfo, text);
+        notify(NIM_MODIFY, &data)
+    }
+
+    fn data(self) -> NOTIFYICONDATAW {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: HWND(self.hwnd as _),
+            uID: ICON_ID,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: ipc::WM_APP_TRAY,
+            hIcon: HICON(self.icon as _),
+            ..Default::default()
+        };
+        copy_wide(&mut data.szTip, "Airquake");
+        data
     }
 }
 

@@ -13,6 +13,7 @@ mod quake_window;
 mod recorder;
 mod settings_theme;
 mod settings_ui;
+mod shell_worker;
 mod tray;
 mod win;
 mod window_finder;

@@ -7,12 +7,11 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, InSendMessage, KillTimer, PostMessageW,
     GetForegroundWindow, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TranslateMessage,
@@ -27,6 +26,7 @@ use crate::focus_watch::{self, FocusError, FocusHook, LocationHook, MoveSizeHook
 use crate::hotkey::{self, Hotkey};
 use crate::ipc::{self, IpcError};
 use crate::quake_window::{self, PhaseKind, QuakeError, QuakeWindow, ToggleAction};
+use crate::shell_worker::ShellWorker;
 use crate::tray::{MenuCommand, Tray};
 use crate::win;
 use crate::window_finder::{self, FindError, PendingLaunch};
@@ -95,7 +95,7 @@ struct App {
     hwnd: HWND,
     config_path: PathBuf,
     tray: Tray,
-    taskbar: ITaskbarList,
+    shell: ShellWorker,
     apps: Vec<Managed>,
     settings: Option<Child>,
     // the window that had focus before the latest foreground change
@@ -150,14 +150,13 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     let hwnd = create_main_window()?;
     crate::dim::register(hwnd)?;
     let tray = Tray::add(hwnd)?;
-    let taskbar: ITaskbarList = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)? };
-    unsafe { taskbar.HrInit()? };
+    let shell = ShellWorker::start(tray.toaster());
     let _focus = FocusHook::install(hwnd)?;
     let _move_size = MoveSizeHook::install(hwnd)?;
     let _location = LocationHook::install(hwnd)?;
     install_panic_hook();
     let last_foreground = unsafe { GetForegroundWindow() };
-    let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None, last_foreground, edge_timer: false, edge_failure: FailureLatch::default() };
+    let mut app = App { hwnd, config_path, tray, shell, apps: Vec::new(), settings: None, last_foreground, edge_timer: false, edge_failure: FailureLatch::default() };
     app.apply(cfg);
     if startup == Startup::OpenSettings {
         app.on_open_settings();
@@ -239,9 +238,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::Location(hwnd) => app.on_location(hwnd),
             Event::DimClick(layer) => app.on_dim_click(layer),
             Event::TaskbarCreated => {
-                if let Err(e) = app.tray.readd() {
-                    win::error_box("Airquake", &format!("could not re-add the tray icon: {e}"));
-                }
+                app.shell.readd_icon();
             }
             Event::Dispatch => unsafe {
                 let _ = TranslateMessage(&msg);
@@ -371,9 +368,7 @@ fn start_timer(hwnd: HWND, id: usize, ms: u32) -> windows::core::Result<()> {
 
 impl App {
     fn report(&self, name: &str, text: &str) {
-        if let Err(e) = self.tray.error(&format!("Airquake - {name}"), text) {
-            win::error_box("Airquake", &format!("{name} - {text}\n(tray notification failed: {e})"));
-        }
+        self.shell.toast(&format!("Airquake - {name}"), text);
     }
 
     fn apply(&mut self, cfg: Config) {
@@ -406,7 +401,7 @@ impl App {
         }
         for m in old {
             if let Some(window) = m.window {
-                if let Err(e) = window.release() {
+                if let Err(e) = window.release(&self.shell, &m.cfg.name) {
                     self.report(&m.cfg.name, &format!("could not restore window: {e}"));
                 }
             }
@@ -472,7 +467,7 @@ impl App {
         let foreground = unsafe { GetForegroundWindow() };
         let (screen, missing) = screen_for(m.cfg.monitor, (!foreground.is_invalid()).then_some(foreground))?;
         start_timer(self.hwnd, ANIM_TIMER, 10)?;
-        window.show(&m.cfg, &self.taskbar, screen, false)?;
+        window.show(&m.cfg, &self.shell, screen, false)?;
         m.peeking = true;
         m.leave = Leave::default();
         if let Some(text) = missing {
@@ -577,7 +572,7 @@ impl App {
         }
         if m.window.as_ref().is_some_and(|w| !w.is_alive()) {
             if let Some(dead) = m.window.take() {
-                dead.release()?;
+                dead.release(&self.shell, &m.cfg.name)?;
             }
         }
         if m.window.is_none() {
@@ -606,7 +601,7 @@ impl App {
                 let (screen, missing) = screen_for(m.cfg.monitor, m.return_to)?;
                 warning = missing.map(|text| (m.cfg.name.clone(), text));
                 if let Some(window) = &mut m.window {
-                    window.show(&m.cfg, &self.taskbar, screen, true)?;
+                    window.show(&m.cfg, &self.shell, screen, true)?;
                 }
             }
             ToggleAction::Hide => warning = hide_and_return(m, &self.config_path)?,
@@ -639,7 +634,7 @@ impl App {
                             problems.push((m.cfg.name.clone(), text));
                         }
                         let mut window = QuakeWindow::adopt(found)?;
-                        let result = window.show(&m.cfg, &self.taskbar, screen, true);
+                        let result = window.show(&m.cfg, &self.shell, screen, true);
                         m.window = Some(window);
                         Ok(result?)
                     });
@@ -678,7 +673,7 @@ impl App {
         for m in &mut self.apps {
             if m.window.as_ref().is_some_and(|w| !w.is_alive()) {
                 if let Some(dead) = m.window.take() {
-                    if let Err(e) = dead.release() {
+                    if let Err(e) = dead.release(&self.shell, &m.cfg.name) {
                         problems.push((m.cfg.name.clone(), e.to_string()));
                     }
                 }
@@ -907,7 +902,7 @@ impl App {
                     if let Some(text) = missing {
                         problems.push((m.cfg.name.clone(), text));
                     }
-                    Ok(window.show(&m.cfg, &self.taskbar, screen, true)?)
+                    Ok(window.show(&m.cfg, &self.shell, screen, true)?)
                 });
                 if let Err(e) = shown {
                     problems.push((m.cfg.name.clone(), e.to_string()));
@@ -943,12 +938,15 @@ impl App {
         }
         for m in self.apps.drain(..) {
             if let Some(window) = m.window {
-                if let Err(e) = window.release() {
+                if let Err(e) = window.release(&self.shell, &m.cfg.name) {
                     failures.push(format!("{} - {e}", m.cfg.name));
                 }
             }
         }
         failures.extend(quake_window::restore_all().into_iter().map(|e| e.to_string()));
+        if let Err(e) = self.shell.finish() {
+            failures.push(e.to_string());
+        }
         if !failures.is_empty() {
             win::error_box("Airquake could not restore everything", &failures.join("\n"));
         }
