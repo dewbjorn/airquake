@@ -99,6 +99,24 @@ pub fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).small().color(MUTED));
 }
 
+// one size for buttons that replace each other, like Record and Cancel, so the form does not move
+pub const BUTTON_SIZE: Vec2 = Vec2::new(88.0, 26.0);
+
 pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(text.to_string()).strong().color(ON_ACCENT)).fill(ACCENT).min_size(Vec2::new(88.0, 30.0))
+    egui::Button::new(egui::RichText::new(text.to_string()).strong().color(ON_ACCENT)).fill(ACCENT).min_size(BUTTON_SIZE)
+}
+
+pub fn secondary_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(text.to_string()).min_size(BUTTON_SIZE)
+}
+
+/// One option of a row of buttons that picks one value. Drawn as a plain button, because egui
+/// draws a selected selectable a pixel larger on each side, which makes the row jump.
+pub fn segment(text: &str, selected: bool) -> egui::Button<'static> {
+    let button = egui::Button::new(text.to_string()).min_size(Vec2::new(72.0, 26.0));
+    if selected {
+        button.fill(SELECTED).stroke(Stroke::new(1.0, ACCENT))
+    } else {
+        button
+    }
 }

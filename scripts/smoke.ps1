@@ -417,7 +417,9 @@ try {
     }
     function Click-Element($element) {
         $b = $element.Current.BoundingRectangle
-        [void][W]::SetCursorPos([int]($b.X + $b.Width / 2), [int]($b.Y + $b.Height / 2))
+        $x = [int]($b.X + $b.Width / 2); $y = [int]($b.Y + $b.Height / 2)
+        # glide in like a real mouse: egui can miss a press that arrives with the cursor's first move onto a button
+        for ($k = 10; $k -ge 0; $k--) { [void][W]::SetCursorPos($x - 8 * $k, $y + 4 * $k); Start-Sleep -Milliseconds 20 }
         Start-Sleep -Milliseconds 100
         [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
         [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)

@@ -303,11 +303,8 @@ impl SettingsApp {
                                 ui.add(hotkey_field(&mut app.hotkey));
                             }
                         }
-                        record_clicked = if listening.is_some() {
-                            ui.button("Cancel").clicked()
-                        } else {
-                            ui.add(theme::primary_button("Record")).clicked()
-                        };
+                        let button = if listening.is_some() { theme::secondary_button("Cancel") } else { theme::primary_button("Record") };
+                        record_clicked = ui.add(button).clicked();
                     });
                     let text = if listening.is_some() {
                         "Press the keys now, e.g. Ctrl+Alt+`. Esc cancels."
@@ -336,7 +333,9 @@ impl SettingsApp {
                 ui.label("Slide from");
                 ui.horizontal(|ui| {
                     for (edge, label) in EDGES {
-                        ui.selectable_value(&mut app.slide_from, edge, label);
+                        if ui.add(theme::segment(label, app.slide_from == edge)).clicked() {
+                            app.slide_from = edge;
+                        }
                     }
                 });
                 ui.end_row();
@@ -410,7 +409,7 @@ impl SettingsApp {
                 ui.colored_label(ui.visuals().warn_fg_color, format!("Start with Windows points to {other}"));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(theme::primary_button("Save")).clicked() {
+                if ui.add(theme::primary_button("Save").min_size(egui::vec2(96.0, 30.0))).clicked() {
                     self.save();
                 }
                 match &self.status {
