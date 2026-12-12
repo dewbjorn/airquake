@@ -46,6 +46,12 @@ pub fn error_box(title: &str, text: &str) {
     }
 }
 
+/// For errors while Airquake keeps running: a message box blocks its thread until it is closed,
+/// and it can open behind other windows where nobody sees it.
+pub fn error_box_detached(title: String, text: String) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || error_box(&title, &text))
+}
+
 pub fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };

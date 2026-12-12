@@ -76,6 +76,7 @@ fn run(queue: Receiver<Job>, toaster: Toaster) {
         taskbar.HrInit()?;
         Ok(taskbar)
     });
+    let mut boxes = Vec::new();
     for job in queue {
         let failure = match job {
             Job::DeleteTab { hwnd, name } => with_taskbar(&taskbar, |t| unsafe { t.DeleteTab(HWND(hwnd as _)) })
@@ -85,14 +86,18 @@ fn run(queue: Receiver<Job>, toaster: Toaster) {
                 .err()
                 .map(|e| (name, format!("could not bring back the taskbar button: {e}"))),
             Job::Toast { title, text } => {
-                toast(toaster, &title, &text);
+                boxes.extend(toast(toaster, &title, &text));
                 None
             }
             Job::ReaddIcon => toaster.readd().err().map(|e| ("tray".to_owned(), format!("could not re-add the tray icon: {e}"))),
         };
         if let Some((name, text)) = failure {
-            toast(toaster, &format!("Airquake - {name}"), &text);
+            boxes.extend(toast(toaster, &format!("Airquake - {name}"), &text));
         }
+    }
+    // an error shown at exit must stay up until it is read, not vanish with the process
+    for error_box in boxes {
+        error_box.join().expect("error box thread panicked");
     }
     drop(taskbar);
     if com_ready {
@@ -110,8 +115,10 @@ fn with_taskbar(
     }
 }
 
-fn toast(toaster: Toaster, title: &str, text: &str) {
-    if let Err(e) = toaster.error(title, text) {
-        win::error_box(title, &format!("{text}\n(tray notification failed: {e})"));
-    }
+/// The error box when the toast fails, open until the user closes it.
+fn toast(toaster: Toaster, title: &str, text: &str) -> Option<JoinHandle<()>> {
+    toaster
+        .error(title, text)
+        .err()
+        .map(|e| win::error_box_detached(title.to_owned(), format!("{text}\n(tray notification failed: {e})")))
 }
