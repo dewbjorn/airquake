@@ -45,5 +45,3 @@ cargo test              # runs the tests on Windows through WSL interop
 ```
 
 `scripts/smoke.ps1` drives the real app end to end: it presses hotkeys, records one in the settings window, drags window edges, moves windows between monitors, and checks focus return, dimming, edge peeks and two windows of one program. Copy the exe to a Windows folder and run it there with Airquake closed.
-
-GitHub Actions builds the releases from tags. Bump the version in `Cargo.toml`, run `cargo update -p airquake --offline`, commit it as `Release X.Y.Z`, then push the commit and its tag together with `git push --atomic origin main vX.Y.Z`. The workflow skips the `main` run for release commits, since the tag run tests the same code.
