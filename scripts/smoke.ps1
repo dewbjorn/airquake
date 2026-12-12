@@ -459,7 +459,7 @@ try {
     $values = @(Wait-Value 'Ctrl+Alt+F11')
     Check "the hotkey stays after release (fields: $($values -join ', '))" ($values -contains 'Ctrl+Alt+F11')
     [void][W]::SetCursorPos($pt.X, $pt.Y)
-    Get-Process airquake -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $aq.Id } | Stop-Process
+    Get-Process | Where-Object { $_.Path -eq (Resolve-Path $Exe).Path -and $_.Id -ne $aq.Id } | Stop-Process
 
     Add-Type -AssemblyName System.Windows.Forms
     $other = [System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Bounds.Contains($pt.X, $pt.Y) } | Select-Object -First 1
@@ -559,10 +559,18 @@ try {
 
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     Check 'hidden from Alt+Tab while managed' (@(AltTab-Names) -notcontains 'System Information')
+    $again = Start-Process -FilePath $Exe -PassThru
+    $again.WaitForExit(5000) | Out-Null
+    $settings = [IntPtr]::Zero
+    for ($i = 0; $i -lt 50 -and $settings -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $settings = Find-Settings }
+    Check 'settings window open before exit' ($settings -ne [IntPtr]::Zero)
     # WM_QUIT ends the message loop the same way tray Exit does, so Airquake restores the window
     [void][W]::PostMessageW($main, 0x12, [IntPtr]::Zero, [IntPtr]::Zero)
     $aq.WaitForExit(5000) | Out-Null
     Check "airquake exits cleanly (code $($aq.ExitCode))" ($aq.HasExited -and $aq.ExitCode -eq 0)
+    Check 'exiting closes the settings window' ((Find-Settings) -eq [IntPtr]::Zero)
+    $leftover = @(Get-Process | Where-Object { $_.Path -eq (Resolve-Path $Exe).Path })
+    Check "no settings process left after exit ($($leftover.Count) left)" ($leftover.Count -eq 0)
     $names = @(AltTab-Names)
     Check "back in Alt+Tab after exit (switcher: $($names -join ', '))" ($names -contains 'System Information')
 }

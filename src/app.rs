@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, InSendMessage, KillTimer, PostMessageW,
     GetForegroundWindow, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TranslateMessage,
-    EVENT_SYSTEM_MOVESIZESTART, MSG, WINDOW_EX_STYLE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    EVENT_SYSTEM_MOVESIZESTART, MSG, WINDOW_EX_STYLE, WM_CLOSE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
     WS_OVERLAPPED,
 };
 
@@ -808,6 +808,31 @@ impl App {
         Ok(())
     }
 
+    /// Closes the settings window along with Airquake. It gets a normal close first, then is ended
+    /// if it has not gone after a moment.
+    fn close_settings(&mut self) -> Result<(), ActionError> {
+        let Some(mut child) = self.settings.take() else { return Ok(()) };
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        let pid = child.id();
+        for hwnd in win::top_level_windows()? {
+            if win::is_candidate(hwnd) && win::window_pid(hwnd) == pid {
+                unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? };
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        child.kill()?;
+        child.wait()?;
+        Ok(())
+    }
+
     fn show_all(&mut self) {
         let mut problems = Vec::new();
         let active = unsafe { GetForegroundWindow() };
@@ -843,6 +868,9 @@ impl App {
 
     fn shutdown(&mut self) {
         let mut failures = Vec::new();
+        if let Err(e) = self.close_settings() {
+            failures.push(format!("settings window - {e}"));
+        }
         for (index, m) in self.apps.iter().enumerate() {
             if m.registered {
                 if let Err(e) = hotkey::unregister(Some(self.hwnd), index as i32 + 1) {
