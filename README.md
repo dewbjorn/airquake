@@ -18,7 +18,7 @@ Airquake turns any Windows program into a drop-down window, like the console in 
 - Keeps the size you drag the window to and the monitor you move it to.
 - When the window slides away, focus goes back to the window you were using.
 - Optionally hides when you click elsewhere, stays on top, stays out of the taskbar, and hides the title bar.
-- Can dim the rest of the screen while the window is shown.
+- Can dim the rest of the screen while the window is shown. Clicking the dimmed area hides the window.
 - Configured in a settings window. Can start with Windows.
 
 It works with ordinary Win32 apps, Windows Terminal and Electron apps.

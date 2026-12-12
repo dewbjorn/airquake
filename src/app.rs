@@ -133,6 +133,7 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     let config_path = config::config_path()?;
     let cfg = config::load(&config_path)?;
     let hwnd = create_main_window()?;
+    crate::dim::register(hwnd)?;
     let tray = Tray::add(hwnd)?;
     let taskbar: ITaskbarList = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)? };
     unsafe { taskbar.HrInit()? };
@@ -163,7 +164,6 @@ fn create_main_window() -> windows::core::Result<HWND> {
         if RegisterClassW(&class) == 0 {
             return Err(windows::core::Error::from_thread());
         }
-        crate::dim::register()?;
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         // a hidden top-level window, because message-only windows get neither WM_ENDSESSION nor broadcasts
         CreateWindowExW(
@@ -221,6 +221,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::OpenSettings => app.on_open_settings(),
             Event::MoveSize { started, hwnd } => app.on_move_size(started, hwnd),
             Event::Location(hwnd) => app.on_location(hwnd),
+            Event::DimClick(layer) => app.on_dim_click(layer),
             Event::TaskbarCreated => {
                 if let Err(e) = app.tray.readd() {
                     win::error_box("Airquake", &format!("could not re-add the tray icon: {e}"));
@@ -246,6 +247,7 @@ enum Event {
     OpenSettings,
     MoveSize { started: bool, hwnd: HWND },
     Location(HWND),
+    DimClick(HWND),
     TaskbarCreated,
     Dispatch,
 }
@@ -266,6 +268,7 @@ fn route(msg: &MSG, main: HWND) -> Event {
         ipc::WM_APP_TASKBAR_CREATED => Event::TaskbarCreated,
         ipc::WM_APP_OPEN_SETTINGS => Event::OpenSettings,
         ipc::WM_APP_LOCATION => Event::Location(HWND(msg.lParam.0 as *mut c_void)),
+        ipc::WM_APP_DIM_CLICK => Event::DimClick(HWND(msg.lParam.0 as *mut c_void)),
         ipc::WM_APP_MOVE_SIZE => Event::MoveSize {
             started: msg.wParam.0 as u32 == EVENT_SYSTEM_MOVESIZESTART,
             hwnd: HWND(msg.lParam.0 as *mut c_void),
@@ -297,6 +300,21 @@ fn screen_for(monitor: Monitor, active: Option<HWND>) -> windows::core::Result<(
     let (screen, missing) = geometry::choose_screen(choice, &win::screens()?, fallback);
     let warning = missing.map(|n| format!("monitor {n} is not connected, showing on the monitor under the mouse"));
     Ok((screen, warning))
+}
+
+/// Slides the window out and gives focus back to the window it came from. Returns a warning when
+/// the window's new place could not be saved, which does not stop the slide.
+fn hide_and_return(m: &mut Managed, config_path: &Path) -> Result<Option<(String, String)>, ActionError> {
+    let warning = follow_window(m, config_path, None)
+        .err()
+        .map(|e| (m.cfg.name.clone(), format!("could not keep the window's new place: {e}")));
+    if let Some(window) = &mut m.window {
+        window.hide(&m.cfg)?;
+    }
+    if let Some(target) = m.return_to.take() {
+        quake_window::return_focus(target)?;
+    }
+    Ok(warning)
 }
 
 /// After a drag, or before a slide out: take where the window is now as its shown place and save
@@ -567,17 +585,7 @@ impl App {
                     window.show(&m.cfg, &self.taskbar, screen, true)?;
                 }
             }
-            ToggleAction::Hide => {
-                if let Err(e) = follow_window(m, &self.config_path, None) {
-                    warning = Some((m.cfg.name.clone(), format!("could not keep the window's new place: {e}")));
-                }
-                if let Some(window) = &mut m.window {
-                    window.hide(&m.cfg)?;
-                }
-                if let Some(target) = m.return_to.take() {
-                    quake_window::return_focus(target)?;
-                }
-            }
+            ToggleAction::Hide => warning = hide_and_return(m, &self.config_path)?,
             ToggleAction::Focus => {
                 // the window the user moved to while this one stayed shown is the one to go back to
                 if let Some(target) = quake_window::focus_target(foreground, Some(window.hwnd())) {
@@ -686,7 +694,7 @@ impl App {
                     m.return_to = Some(target);
                 }
             }
-            if !visible || !focus_watch::should_hide(window.pid(), foreground_pid, m.cfg.hide_on_focus_loss) {
+            if !visible || !focus_watch::should_hide(window.pid(), foreground_pid, m.cfg.hides_on_focus_loss()) {
                 continue;
             }
             if let Err(e) = follow_window(m, &self.config_path, None) {
@@ -703,6 +711,23 @@ impl App {
         }
         if let Err(e) = start_timer(self.hwnd, ANIM_TIMER, 10) {
             self.report("timer", &e.to_string());
+        }
+    }
+
+    fn on_dim_click(&mut self, layer: HWND) {
+        let Some(m) = self.apps.iter_mut().find(|m| m.window.as_ref().and_then(QuakeWindow::dim_hwnd) == Some(layer)) else {
+            return;
+        };
+        m.peeking = false;
+        let name = m.cfg.name.clone();
+        let result = hide_and_return(m, &self.config_path).and_then(|warning| {
+            start_timer(self.hwnd, ANIM_TIMER, 10)?;
+            Ok(warning)
+        });
+        match result {
+            Ok(Some((name, text))) => self.report(&name, &text),
+            Ok(None) => {}
+            Err(e) => self.report(&name, &e.to_string()),
         }
     }
 

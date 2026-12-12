@@ -91,6 +91,11 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Dimming makes the rest of the screen a backdrop, and clicking a backdrop dismisses what is in front.
+    pub fn hides_on_focus_loss(&self) -> bool {
+        self.hide_on_focus_loss || self.dim_pct > 0
+    }
+
     pub fn template() -> AppConfig {
         AppConfig {
             name: "New app".into(),
@@ -317,6 +322,13 @@ mod tests {
         let app = &parse(MINIMAL).unwrap().apps[0];
         assert!(app.hide_on_focus_loss && app.always_on_top && app.hide_from_taskbar);
         assert_eq!(app.args, "");
+    }
+
+    #[test]
+    fn dimming_always_hides_on_focus_loss() {
+        let kept = AppConfig { hide_on_focus_loss: false, ..AppConfig::template() };
+        assert!(!kept.hides_on_focus_loss());
+        assert!(AppConfig { dim_pct: 30, ..kept }.hides_on_focus_loss());
     }
 
     #[test]

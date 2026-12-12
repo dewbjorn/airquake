@@ -29,6 +29,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr hwnd, int index);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
 }
 '@
 
@@ -250,7 +251,7 @@ try {
         $mon = $info.rcMonitor
         Check "dim layer covers the monitor (got $($dr.Left),$($dr.Top),$($dr.Right),$($dr.Bottom))" ($dr.Left -eq $mon.Left -and $dr.Top -eq $mon.Top -and $dr.Right -eq $mon.Right -and $dr.Bottom -eq $mon.Bottom)
         $ex = [W]::GetWindowLongW($dimmer, -20)
-        Check 'dim layer lets clicks through and stays on top' (($ex -band 0x20) -ne 0 -and ($ex -band 0x8) -ne 0)
+        Check 'dim layer catches clicks and stays on top' (($ex -band 0x20) -eq 0 -and ($ex -band 0x8) -ne 0)
         Check 'the window stays in front of the dim layer' ([W]::GetForegroundWindow() -eq $hwnd)
         # GW_HWNDNEXT walks down the z-order, so the layer must come straight after the window
         Check 'the dim layer sits right under the window' ([W]::GetWindow($hwnd, 2) -eq $dimmer)
@@ -275,6 +276,34 @@ try {
     Press-Hotkey
     Start-Sleep -Milliseconds 800
     Check 'dim layer hidden with the window' (-not [W]::IsWindowVisible($dimmer))
+
+    # hide_on_focus_loss is off in this config, so only the dim layer can hide the window here
+    $before = Start-Process charmap -PassThru
+    try {
+        $beforeHwnd = [IntPtr]::Zero
+        $beforeHwnd = [IntPtr]::Zero
+        for ($i = 0; $i -lt 50 -and $beforeHwnd -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $before.Refresh(); $beforeHwnd = $before.MainWindowHandle }
+        Focus-Window $beforeHwnd
+        Press-Hotkey
+        Start-Sleep -Milliseconds 800
+        [void][W]::GetWindowRect($dimmer, [ref]$dr)
+        $spot = New-Object W+POINT
+        $spot.X = $dr.Right - 40; $spot.Y = $dr.Bottom - 40
+        Check 'a click on the backdrop lands on the dim layer, not the app under it' ([W]::WindowFromPoint($spot) -eq $dimmer)
+        $back = New-Object W+POINT
+        [void][W]::GetCursorPos([ref]$back)
+        [void][W]::SetCursorPos($spot.X, $spot.Y)
+        Start-Sleep -Milliseconds 100
+        [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+        [void][W]::SetCursorPos($back.X, $back.Y)
+        Start-Sleep -Milliseconds 800
+        Check 'clicking the dim layer hides the window' (-not [W]::IsWindowVisible($hwnd))
+        Check 'clicking the dim layer hides the layer' (-not [W]::IsWindowVisible($dimmer))
+        Check 'focus returned to the window used before' ([W]::GetForegroundWindow() -eq $beforeHwnd)
+    } finally {
+        Stop-Process -Id $before.Id -ErrorAction SilentlyContinue
+    }
 
     Write-Config 'top' '"mouse"' 'false' 0 'true'
     [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)

@@ -346,7 +346,14 @@ impl SettingsApp {
             ui.end_row();
 
             ui.label("");
-            ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
+            if app.dim_pct > 0 {
+                ui.horizontal(|ui| {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut true, "Hide when clicking away"));
+                    ui.small("Always on while dimming");
+                });
+            } else {
+                ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
+            }
             ui.end_row();
 
             ui.label("");

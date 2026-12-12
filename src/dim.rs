@@ -1,22 +1,41 @@
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetLayeredWindowAttributes, SetWindowPos,
-    ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_HIDE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, PostMessageW, RegisterClassW, SetLayeredWindowAttributes,
+    SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_RBUTTONDOWN, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::geometry::Rect;
+use crate::ipc;
+
+// the main window, which hides the quake window when its dim layer is clicked
+static TARGET: AtomicIsize = AtomicIsize::new(0);
 
 const CLASS: PCWSTR = w!("airquake.dim");
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    match msg {
+        // a click on the backdrop must not pull focus away from the window the user came from
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            let target = HWND(TARGET.load(Ordering::Relaxed) as *mut c_void);
+            unsafe { PostMessageW(Some(target), ipc::WM_APP_DIM_CLICK, WPARAM(0), LPARAM(hwnd.0 as isize)) }
+                .expect("post dim click to main window");
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
 
-pub fn register() -> windows::core::Result<()> {
+pub fn register(target: HWND) -> windows::core::Result<()> {
+    TARGET.store(target.0 as isize, Ordering::Relaxed);
     unsafe {
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
@@ -32,8 +51,8 @@ pub fn register() -> windows::core::Result<()> {
     Ok(())
 }
 
-/// A black layer over a monitor, just under a quake window. Clicks go through it to the windows
-/// below, so clicking away works the same as without it.
+/// A black layer over a monitor, just under a quake window. It catches clicks, so clicking the
+/// backdrop hides the window without clicking whatever is under it.
 pub struct DimLayer {
     hwnd: HWND,
 }
@@ -41,7 +60,7 @@ pub struct DimLayer {
 impl DimLayer {
     pub fn create() -> windows::core::Result<DimLayer> {
         unsafe {
-            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             let instance = GetModuleHandleW(None)?;
             let hwnd = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)?;
             let layer = DimLayer { hwnd };
@@ -57,6 +76,10 @@ impl DimLayer {
             let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
             SetWindowPos(self.hwnd, Some(above), monitor.left, monitor.top, monitor.width, monitor.height, flags)
         }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
     }
 
     pub fn set_alpha(&self, alpha: u8) -> windows::core::Result<()> {

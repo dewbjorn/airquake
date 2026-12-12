@@ -176,6 +176,10 @@ impl QuakeWindow {
         Ok(())
     }
 
+    pub fn dim_hwnd(&self) -> Option<HWND> {
+        self.dim.as_ref().map(DimLayer::hwnd)
+    }
+
     /// Moves the dim layer to the monitor the shown window is on now.
     pub fn follow_dim(&mut self) -> windows::core::Result<()> {
         let Some(layer) = &self.dim else { return Ok(()) };
