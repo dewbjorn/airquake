@@ -5,7 +5,7 @@
 
 Airquake turns any Windows program into a drop-down window, like the console in Quake. Press a hotkey and the program slides in from the edge of the screen. Press it again and it slides away.
 
-![Alacritty sliding down from the top, then the settings window switching it to slide up from the bottom](assets/demo.gif)
+![A terminal sliding down from the top and notes sliding in from the left, then the tray settings changing the terminal to slide from the bottom, the left and the top with the screen dimmed behind it](assets/demo.gif)
 
 ## Features
 
