@@ -103,6 +103,16 @@ pub fn slide_area(screen: &Screen, edge: Edge) -> Rect {
     }
 }
 
+/// How far `visible` must move along the slide axis to sit flush against `area`'s slide edge.
+pub fn offset_to_edge(visible: Rect, area: Rect, edge: Edge) -> i32 {
+    match edge {
+        Edge::Top => area.top - visible.top,
+        Edge::Bottom => area.bottom() - visible.bottom(),
+        Edge::Left => area.left - visible.left,
+        Edge::Right => area.right() - visible.right(),
+    }
+}
+
 pub fn shown_rect(work: Rect, width_pct: u32, height_pct: u32, edge: Edge) -> Rect {
     let width = (i64::from(work.width) * i64::from(width_pct) / 100) as i32;
     let height = (i64::from(work.height) * i64::from(height_pct) / 100) as i32;
@@ -359,6 +369,16 @@ mod tests {
         assert_eq!(slide_area(&left_bar, Edge::Left), MONITOR);
         assert_eq!(slide_area(&left_bar, Edge::Right), Rect { left: 60, width: 1860, ..MONITOR });
         assert_eq!(shown_rect(slide_area(&bottom_bar, Edge::Bottom), 50, 85, Edge::Bottom).bottom(), 1080);
+    }
+
+    #[test]
+    fn offset_to_edge_moves_a_window_flush_with_the_slide_edge() {
+        let raised = Rect { left: 480, top: 500, width: 960, height: 540 };
+        assert_eq!(offset_to_edge(raised, MONITOR, Edge::Bottom), 40);
+        assert_eq!(offset_to_edge(Rect { top: 12, ..raised }, MONITOR, Edge::Top), -12);
+        assert_eq!(offset_to_edge(Rect { left: 30, ..raised }, MONITOR, Edge::Left), -30);
+        assert_eq!(offset_to_edge(Rect { left: 950, ..raised }, MONITOR, Edge::Right), 10);
+        assert_eq!(offset_to_edge(Rect { top: 540, ..raised }, MONITOR, Edge::Bottom), 0);
     }
 
     #[test]

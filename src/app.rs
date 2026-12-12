@@ -34,6 +34,9 @@ use crate::window_finder::{self, FindError, PendingLaunch};
 const ANIM_TIMER: usize = 1;
 const LAUNCH_TIMER: usize = 2;
 const EDGE_TIMER: usize = 3;
+const SETTLE_TIMER: usize = 4;
+// tools that animate a move call SetWindowPos every frame, so wait until the window stops
+const SETTLE_MS: u32 = 30;
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -215,6 +218,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::AnimTimer => app.on_anim_timer(),
             Event::LaunchTimer => app.on_launch_timer(),
             Event::EdgeTimer => app.on_edge_timer(),
+            Event::SettleTimer => app.on_settle_timer(),
             Event::Reload => app.reload(),
             Event::Foreground(hwnd) => app.on_foreground(hwnd),
             Event::Tray(lparam) => app.on_tray(lparam),
@@ -241,6 +245,7 @@ enum Event {
     AnimTimer,
     LaunchTimer,
     EdgeTimer,
+    SettleTimer,
     Reload,
     Foreground(HWND),
     Tray(LPARAM),
@@ -262,6 +267,7 @@ fn route(msg: &MSG, main: HWND) -> Event {
         WM_TIMER if msg.wParam.0 == ANIM_TIMER => Event::AnimTimer,
         WM_TIMER if msg.wParam.0 == LAUNCH_TIMER => Event::LaunchTimer,
         WM_TIMER if msg.wParam.0 == EDGE_TIMER => Event::EdgeTimer,
+        WM_TIMER if msg.wParam.0 == SETTLE_TIMER => Event::SettleTimer,
         ipc::WM_APP_RELOAD => Event::Reload,
         ipc::WM_APP_FOREGROUND => Event::Foreground(HWND(msg.lParam.0 as *mut c_void)),
         ipc::WM_APP_TRAY => Event::Tray(msg.lParam),
@@ -735,9 +741,48 @@ impl App {
         let Some(m) = self.apps.iter_mut().find(|m| m.window.as_ref().is_some_and(|w| w.hwnd() == hwnd)) else {
             return;
         };
+        let mut problems = Vec::new();
         if let Some(Err(e)) = m.window.as_mut().map(QuakeWindow::follow_dim) {
-            let name = m.cfg.name.clone();
-            self.report(&name, &format!("could not move the dim layer: {e}"));
+            problems.push(format!("could not move the dim layer: {e}"));
+        }
+        // a mouse drag is handled when it ends; this catches moves without one, like Win+Shift+Arrow.
+        // Each change restarts the timer, so the snap waits for the last frame of an animated move.
+        if m.drag_start.is_none() {
+            let moved = match &m.window {
+                Some(window) => window.changed_monitor().map_err(ActionError::from),
+                None => Ok(false),
+            };
+            let result = moved.and_then(|moved| if moved { Ok(start_timer(self.hwnd, SETTLE_TIMER, SETTLE_MS)?) } else { Ok(()) });
+            if let Err(e) = result {
+                problems.push(format!("could not keep the window's new place: {e}"));
+            }
+        }
+        let name = m.cfg.name.clone();
+        for text in problems {
+            self.report(&name, &text);
+        }
+    }
+
+    fn on_settle_timer(&mut self) {
+        if let Err(e) = unsafe { KillTimer(Some(self.hwnd), SETTLE_TIMER) } {
+            self.report("Airquake", &format!("could not stop the settle timer: {e}"));
+        }
+        let mut problems = Vec::new();
+        for m in &mut self.apps {
+            if m.drag_start.is_some() {
+                continue;
+            }
+            let moved = match &m.window {
+                Some(window) => window.changed_monitor().map_err(ActionError::from),
+                None => Ok(false),
+            };
+            let result = moved.and_then(|moved| if moved { follow_window(m, &self.config_path, None) } else { Ok(()) });
+            if let Err(e) = result {
+                problems.push((m.cfg.name.clone(), format!("could not keep the window's new place: {e}")));
+            }
+        }
+        for (name, text) in problems {
+            self.report(&name, &text);
         }
     }
 
@@ -907,6 +952,7 @@ mod tests {
         assert_eq!(route(&msg(main, WM_TIMER, ANIM_TIMER), main), Event::AnimTimer);
         assert_eq!(route(&msg(main, WM_TIMER, LAUNCH_TIMER), main), Event::LaunchTimer);
         assert_eq!(route(&msg(main, WM_TIMER, EDGE_TIMER), main), Event::EdgeTimer);
+        assert_eq!(route(&msg(main, WM_TIMER, SETTLE_TIMER), main), Event::SettleTimer);
         let moved = MSG { lParam: LPARAM(42), ..msg(main, ipc::WM_APP_LOCATION, 0) };
         assert_eq!(route(&moved, main), Event::Location(HWND(42 as *mut c_void)));
     }

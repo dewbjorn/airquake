@@ -160,12 +160,24 @@ impl QuakeWindow {
     }
 
     /// Takes where the window is now as its shown place on `screen`, so the next slide out
-    /// starts there instead of jumping back to where Airquake put it.
+    /// starts there instead of jumping back to where Airquake put it. On a new monitor the window
+    /// is first moved flush to the slide edge, since Windows keeps moved windows above the taskbar.
     pub fn rebase(&mut self, screen: Screen) -> windows::core::Result<()> {
         if !matches!(self.phase, Phase::Shown) {
             return Ok(());
         }
         self.shown = win::window_rect(self.hwnd)?;
+        if screen.monitor != self.monitor {
+            let area = geometry::slide_area(&screen, self.edge);
+            let offset = geometry::offset_to_edge(self.visible_rect()?, area, self.edge);
+            if offset != 0 {
+                let pos = geometry::axis_pos(self.shown, self.edge) + offset;
+                self.shown = geometry::with_axis_pos(self.shown, self.edge, pos);
+                let r = self.shown;
+                let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                unsafe { SetWindowPos(self.hwnd, None, r.left, r.top, 0, 0, flags)? };
+            }
+        }
         self.monitor = screen.monitor;
         self.hidden = geometry::hidden_rect(self.shown, self.monitor, self.edge);
         self.current = geometry::axis_pos(self.shown, self.edge);
@@ -174,6 +186,15 @@ impl QuakeWindow {
             self.dim_monitor = self.monitor;
         }
         Ok(())
+    }
+
+    /// Whether the shown window now sits mostly on another monitor than the one it was placed on.
+    pub fn changed_monitor(&self) -> windows::core::Result<bool> {
+        if !matches!(self.phase, Phase::Shown) {
+            return Ok(false);
+        }
+        let screen = geometry::screen_for_rect(self.visible_rect()?, &win::screens()?);
+        Ok(screen.is_some_and(|s| s.monitor != self.monitor))
     }
 
     pub fn dim_hwnd(&self) -> Option<HWND> {
