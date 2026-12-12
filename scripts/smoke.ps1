@@ -23,6 +23,7 @@ public static class W {
     [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr o);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
 }
 '@
 
@@ -58,6 +59,13 @@ function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hide
   "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150,
   "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor, "hide_title_bar": $hideTitleBar } ] }
 "@ | Set-Content -Path $config -Encoding UTF8
+}
+function Focus-Window([IntPtr]$target) {
+    # a lone Alt press lets this script move focus, which Windows otherwise refuses to a background process
+    [W]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+    [W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+    [void][W]::SetForegroundWindow($target)
+    Start-Sleep -Milliseconds 500
 }
 function Find-Settings { [W]::FindWindowW([NullString]::Value, 'Airquake settings') }
 function Move-To-Next-Monitor([byte]$arrow) {
@@ -174,6 +182,35 @@ try {
         Start-Sleep -Milliseconds 800
         Check 'hidden after focusing and pressing again' (-not [W]::IsWindowVisible($hwnd))
         Check 'focus returned to the window used last, not the first one' ([W]::GetForegroundWindow() -eq $otherHwnd)
+
+        # window A has focus when the window slides in, then window B takes it, then a click moves it back
+        $windowB = Start-Process charmap -PassThru
+        try {
+            $bHwnd = [IntPtr]::Zero
+            for ($i = 0; $i -lt 50 -and $bHwnd -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $windowB.Refresh(); $bHwnd = $windowB.MainWindowHandle }
+            Focus-Window $otherHwnd
+            Check 'window A has focus' ([W]::GetForegroundWindow() -eq $otherHwnd)
+            Press-Hotkey
+            Start-Sleep -Milliseconds 800
+            Focus-Window $bHwnd
+            Check 'window B took focus while shown' ([W]::GetForegroundWindow() -eq $bHwnd)
+            [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+            $back = New-Object W+POINT
+            [void][W]::GetCursorPos([ref]$back)
+            [void][W]::SetCursorPos([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2))
+            Start-Sleep -Milliseconds 100
+            [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+            [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+            [void][W]::SetCursorPos($back.X, $back.Y)
+            Start-Sleep -Milliseconds 500
+            Check 'a click focuses the shown window' ([W]::GetForegroundWindow() -eq $hwnd)
+            Press-Hotkey
+            Start-Sleep -Milliseconds 800
+            Check 'hidden after clicking it and pressing the hotkey' (-not [W]::IsWindowVisible($hwnd))
+            Check 'focus returned to window B, used before the click' ([W]::GetForegroundWindow() -eq $bHwnd)
+        } finally {
+            Stop-Process -Id $windowB.Id -ErrorAction SilentlyContinue
+        }
     } finally {
         Stop-Process -Id $other.Id -ErrorAction SilentlyContinue
     }

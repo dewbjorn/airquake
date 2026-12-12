@@ -77,6 +77,8 @@ struct App {
     taskbar: ITaskbarList,
     apps: Vec<Managed>,
     settings: Option<Child>,
+    // the window that had focus before the latest foreground change
+    last_foreground: HWND,
 }
 
 struct SingleInstance(HANDLE);
@@ -129,7 +131,8 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     let _focus = FocusHook::install(hwnd)?;
     let _move_size = MoveSizeHook::install(hwnd)?;
     install_panic_hook();
-    let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None };
+    let last_foreground = unsafe { GetForegroundWindow() };
+    let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None, last_foreground };
     app.apply(cfg);
     if startup == Startup::OpenSettings {
         app.on_open_settings();
@@ -516,10 +519,18 @@ impl App {
 
     fn on_foreground(&mut self, foreground: HWND) {
         let foreground_pid = win::window_pid(foreground);
+        let previous = std::mem::replace(&mut self.last_foreground, foreground);
         let mut problems = Vec::new();
         for m in &mut self.apps {
             let Some(window) = &m.window else { continue };
             let visible = matches!(window.kind(), PhaseKind::Shown | PhaseKind::SlidingIn);
+            // focus can come back by a click as well as by the hotkey; either way the window it came
+            // from is the one to return to
+            if visible && foreground_pid == window.pid() && win::window_pid(previous) != window.pid() {
+                if let Some(target) = quake_window::focus_target(previous, Some(window.hwnd())) {
+                    m.return_to = Some(target);
+                }
+            }
             if !visible || !focus_watch::should_hide(window.pid(), foreground_pid, m.cfg.hide_on_focus_loss) {
                 continue;
             }
