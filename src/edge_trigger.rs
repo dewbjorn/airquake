@@ -55,9 +55,53 @@ impl EdgeDwell {
     }
 }
 
+/// The edge poll runs every 50 ms, so a failure that persists would show a toast on every tick.
+/// Reports a failure once, and again only when its text changes or a poll has succeeded.
+#[derive(Debug, Default)]
+pub struct FailureLatch {
+    last: Option<String>,
+}
+
+impl FailureLatch {
+    pub fn fail(&mut self, text: &str) -> bool {
+        if self.last.as_deref() == Some(text) {
+            return false;
+        }
+        self.last = Some(text.to_owned());
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.last = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latch_reports_a_repeated_failure_once() {
+        let mut latch = FailureLatch::default();
+        assert!(latch.fail("denied"));
+        assert!(!latch.fail("denied"));
+        assert!(!latch.fail("denied"));
+    }
+
+    #[test]
+    fn latch_reports_a_different_failure() {
+        let mut latch = FailureLatch::default();
+        latch.fail("denied");
+        assert!(latch.fail("not found"));
+    }
+
+    #[test]
+    fn latch_reports_again_after_a_success() {
+        let mut latch = FailureLatch::default();
+        latch.fail("denied");
+        latch.clear();
+        assert!(latch.fail("denied"));
+    }
 
     #[test]
     fn leave_fires_after_the_cursor_stays_out() {

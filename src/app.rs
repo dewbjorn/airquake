@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{self, AppConfig, Config, ConfigError, Monitor};
-use crate::edge_trigger::{EdgeDwell, Leave};
+use crate::edge_trigger::{EdgeDwell, FailureLatch, Leave};
 use crate::geometry::{self, Rect, Screen};
 use crate::focus_watch::{self, FocusError, FocusHook, LocationHook, MoveSizeHook};
 use crate::hotkey::{self, Hotkey};
@@ -67,6 +67,17 @@ enum ActionError {
     Io(#[from] std::io::Error),
 }
 
+#[derive(Debug, Error)]
+#[error("{step}: {source}")]
+struct EdgeError {
+    step: String,
+    source: ActionError,
+}
+
+fn edge_err(step: impl Into<String>, source: impl Into<ActionError>) -> EdgeError {
+    EdgeError { step: step.into(), source: source.into() }
+}
+
 struct Managed {
     cfg: AppConfig,
     registered: bool,
@@ -90,6 +101,7 @@ struct App {
     // the window that had focus before the latest foreground change
     last_foreground: HWND,
     edge_timer: bool,
+    edge_failure: FailureLatch,
 }
 
 struct SingleInstance(HANDLE);
@@ -145,7 +157,7 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     let _location = LocationHook::install(hwnd)?;
     install_panic_hook();
     let last_foreground = unsafe { GetForegroundWindow() };
-    let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None, last_foreground, edge_timer: false };
+    let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None, last_foreground, edge_timer: false, edge_failure: FailureLatch::default() };
     app.apply(cfg);
     if startup == Startup::OpenSettings {
         app.on_open_settings();
@@ -426,20 +438,25 @@ impl App {
     }
 
     fn on_edge_timer(&mut self) {
-        let now = Instant::now();
-        let due = match self.edge_due(now) {
-            Ok(due) => due,
-            Err(e) => return self.report("edge trigger", &e.to_string()),
-        };
-        for index in due {
+        match self.poll_edges(Instant::now()) {
+            Ok(()) => self.edge_failure.clear(),
+            Err(e) => {
+                let text = e.to_string();
+                if self.edge_failure.fail(&text) {
+                    self.report("edge trigger", &text);
+                }
+            }
+        }
+    }
+
+    fn poll_edges(&mut self, now: Instant) -> Result<(), EdgeError> {
+        for index in self.edge_due(now)? {
             if let Err(e) = self.peek(index) {
                 let name = self.apps[index].cfg.name.clone();
                 self.report(&name, &e.to_string());
             }
         }
-        if let Err(e) = self.end_peeks(now) {
-            self.report("edge trigger", &e.to_string());
-        }
+        self.end_peeks(now)
     }
 
     /// Slides a window in from the edge without taking focus. A program that is not running yet
@@ -463,8 +480,8 @@ impl App {
     }
 
     /// Hides peeked windows the mouse has left. Focus never moved to them, so none goes back.
-    fn end_peeks(&mut self, now: Instant) -> Result<(), ActionError> {
-        let (x, y) = win::cursor_pos()?;
+    fn end_peeks(&mut self, now: Instant) -> Result<(), EdgeError> {
+        let (x, y) = win::cursor_pos().map_err(|e| edge_err("reading the mouse position", e))?;
         let mut started = false;
         for m in &mut self.apps {
             let Some(window) = &m.window else { continue };
@@ -472,12 +489,12 @@ impl App {
                 PhaseKind::Hidden | PhaseKind::SlidingOut => m.peeking = false,
                 PhaseKind::SlidingIn => {}
                 PhaseKind::Shown if m.peeking => {
-                    let inside = window.visible_rect()?.contains(x, y);
-                    if m.leave.update(inside, now) {
+                    let frame = window.visible_rect().map_err(|e| edge_err(format!("reading {}'s window frame", m.cfg.name), e))?;
+                    if m.leave.update(frame.contains(x, y), now) {
                         m.peeking = false;
-                        follow_window(m, &self.config_path, None)?;
+                        follow_window(m, &self.config_path, None).map_err(|e| edge_err(format!("keeping {}'s window place", m.cfg.name), e))?;
                         if let Some(window) = &mut m.window {
-                            window.hide(&m.cfg)?;
+                            window.hide(&m.cfg).map_err(|e| edge_err(format!("hiding {}", m.cfg.name), e))?;
                             started = true;
                         }
                     }
@@ -486,19 +503,19 @@ impl App {
             }
         }
         if started {
-            start_timer(self.hwnd, ANIM_TIMER, 10)?;
+            start_timer(self.hwnd, ANIM_TIMER, 10).map_err(|e| edge_err("starting the slide animation", e))?;
         }
         Ok(())
     }
 
     /// The apps whose edge the cursor has rested on long enough to slide them in.
-    fn edge_due(&mut self, now: Instant) -> windows::core::Result<Vec<usize>> {
-        let (x, y) = win::cursor_pos()?;
-        let screens = win::screens()?;
+    fn edge_due(&mut self, now: Instant) -> Result<Vec<usize>, EdgeError> {
+        let (x, y) = win::cursor_pos().map_err(|e| edge_err("reading the mouse position", e))?;
+        let screens = win::screens().map_err(|e| edge_err("listing monitors", e))?;
         let monitors: Vec<Rect> = screens.iter().map(|s| s.monitor).collect();
         let button_down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|&vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0);
         let foreground = unsafe { GetForegroundWindow() };
-        let blocked = button_down || win::is_fullscreen(foreground)?;
+        let blocked = button_down || win::is_fullscreen(foreground).map_err(|e| edge_err("checking for a full-screen window", e))?;
         let mut due = Vec::new();
         for (index, m) in self.apps.iter_mut().enumerate() {
             if !m.cfg.show_at_edge {
@@ -508,7 +525,7 @@ impl App {
                 && m.window.as_ref().is_none_or(|w| matches!(w.kind(), PhaseKind::Hidden | PhaseKind::SlidingOut));
             let touching = hidden && !blocked && {
                 let active = (!foreground.is_invalid()).then_some(foreground);
-                let (screen, _) = screen_for(m.cfg.monitor, active)?;
+                let (screen, _) = screen_for(m.cfg.monitor, active).map_err(|e| edge_err(format!("finding {}'s monitor", m.cfg.name), e))?;
                 let along = geometry::shown_rect(geometry::slide_area(&screen, m.cfg.slide_from), m.cfg.width_pct, m.cfg.height_pct, m.cfg.slide_from);
                 geometry::touches_edge(x, y, screen.monitor, along, m.cfg.slide_from, &monitors)
             };
