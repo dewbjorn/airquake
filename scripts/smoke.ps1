@@ -24,6 +24,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
 }
 '@
 
@@ -363,6 +364,28 @@ try {
         [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
         $mw = $mouseScreen.WorkingArea
         Check "shown again on monitor $mouseNumber (got $($r.Left),$($r.Top))" ($r.Top -eq $mw.Top -and $r.Left -ge $mw.Left -and $r.Right -le $mw.Right)
+
+        Press-Hotkey
+        Start-Sleep -Milliseconds 800
+        Write-Config 'top' '"active"'
+        [void][W]::PostMessageW($main, 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 500
+        $elsewhere = Start-Process charmap -PassThru
+        try {
+            $elsewhereHwnd = [IntPtr]::Zero
+            for ($i = 0; $i -lt 50 -and $elsewhereHwnd -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $elsewhere.Refresh(); $elsewhereHwnd = $elsewhere.MainWindowHandle }
+            [void][W]::MoveWindow($elsewhereHwnd, $wa.Left + 100, $wa.Top + 100, 500, 400, $true)
+            Focus-Window $elsewhereHwnd
+            Press-Hotkey
+            Start-Sleep -Milliseconds 800
+            [void][W]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16)
+            $inside = $r.Top -eq $wa.Top -and $r.Left -ge $wa.Left -and $r.Right -le $wa.Right
+            Check "shown on the active window's monitor $number, not the mouse's (got $($r.Left),$($r.Top))" $inside
+            Press-Hotkey
+            Start-Sleep -Milliseconds 800
+        } finally {
+            Stop-Process -Id $elsewhere.Id -ErrorAction SilentlyContinue
+        }
     } else {
         Write-Host 'SKIP specific monitor: only one monitor connected'
     }

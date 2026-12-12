@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_TRANSITIONS_FORCEDISABLED,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -214,6 +214,10 @@ pub fn screens() -> windows::core::Result<Vec<Screen>> {
     let mut screens = found.into_iter().map(screen_of).collect::<windows::core::Result<Vec<_>>>()?;
     screens.sort_by_key(|s| s.number);
     Ok(screens)
+}
+
+pub fn screen_of_window(hwnd: HWND) -> windows::core::Result<Screen> {
+    screen_of(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
 }
 
 pub fn screen_at_cursor() -> windows::core::Result<Screen> {

@@ -33,7 +33,10 @@ pub enum SettingsError {
 }
 
 fn monitor_options(screens: &[Screen], current: Monitor) -> Vec<(Monitor, String)> {
-    let mut options = vec![(Monitor::Mouse, "Monitor under the mouse".to_string())];
+    let mut options = vec![
+        (Monitor::Mouse, "Monitor under the mouse".to_string()),
+        (Monitor::Active, "Monitor of the active window".to_string()),
+    ];
     for s in screens {
         let primary = if s.primary { " (primary)" } else { "" };
         let m = s.monitor;
@@ -478,12 +481,15 @@ mod tests {
     }
 
     #[test]
-    fn monitor_options_list_mouse_then_each_screen() {
+    fn monitor_options_list_mouse_active_then_each_screen() {
         let screens = [screen(1, 0, true), screen(2, 2560, false)];
         let options = monitor_options(&screens, Monitor::Mouse);
         let labels: Vec<&str> = options.iter().map(|(_, label)| label.as_str()).collect();
-        assert_eq!(labels, ["Monitor under the mouse", "1 - 2560x1440 at 0,0 (primary)", "2 - 2560x1440 at 2560,0"]);
-        assert_eq!(options[2].0, Monitor::Number(2));
+        assert_eq!(
+            labels,
+            ["Monitor under the mouse", "Monitor of the active window", "1 - 2560x1440 at 0,0 (primary)", "2 - 2560x1440 at 2560,0"]
+        );
+        assert_eq!(options[3].0, Monitor::Number(2));
     }
 
     #[test]

@@ -268,12 +268,17 @@ fn install_panic_hook() {
 }
 
 /// The screen to show on, plus a warning when the configured monitor is not connected.
-fn screen_for(monitor: Monitor) -> windows::core::Result<(Screen, Option<String>)> {
+/// `active` is the window that had focus when the hotkey was pressed, if there was one.
+fn screen_for(monitor: Monitor, active: Option<HWND>) -> windows::core::Result<(Screen, Option<String>)> {
+    let fallback = match (monitor, active) {
+        (Monitor::Active, Some(hwnd)) => win::screen_of_window(hwnd)?,
+        _ => win::screen_at_cursor()?,
+    };
     let choice = match monitor {
-        Monitor::Mouse => None,
+        Monitor::Mouse | Monitor::Active => None,
         Monitor::Number(n) => Some(n),
     };
-    let (screen, missing) = geometry::choose_screen(choice, &win::screens()?, win::screen_at_cursor()?);
+    let (screen, missing) = geometry::choose_screen(choice, &win::screens()?, fallback);
     let warning = missing.map(|n| format!("monitor {n} is not connected, showing on the monitor under the mouse"));
     Ok((screen, warning))
 }
@@ -410,10 +415,12 @@ impl App {
         let mut warning = None;
         match action {
             ToggleAction::Show => {
-                let (screen, missing) = screen_for(m.cfg.monitor)?;
+                if let Some(window) = &m.window {
+                    m.return_to = quake_window::focus_target(foreground, Some(window.hwnd()));
+                }
+                let (screen, missing) = screen_for(m.cfg.monitor, m.return_to)?;
                 warning = missing.map(|text| (m.cfg.name.clone(), text));
                 if let Some(window) = &mut m.window {
-                    m.return_to = quake_window::focus_target(foreground, Some(window.hwnd()));
                     window.show(&m.cfg, &self.taskbar, screen)?;
                 }
             }
@@ -450,7 +457,7 @@ impl App {
             match window_finder::poll(pending) {
                 Ok(Some(found)) => {
                     m.pending = None;
-                    let shown = screen_for(m.cfg.monitor).map_err(ActionError::from).and_then(|(screen, missing)| {
+                    let shown = screen_for(m.cfg.monitor, m.return_to).map_err(ActionError::from).and_then(|(screen, missing)| {
                         if let Some(text) = missing {
                             problems.push((m.cfg.name.clone(), text));
                         }
@@ -620,10 +627,12 @@ impl App {
 
     fn show_all(&mut self) {
         let mut problems = Vec::new();
+        let active = unsafe { GetForegroundWindow() };
+        let active = (!active.is_invalid()).then_some(active);
         for m in &mut self.apps {
             let Some(window) = &mut m.window else { continue };
             if matches!(window.kind(), PhaseKind::Hidden | PhaseKind::SlidingOut) {
-                let shown = screen_for(m.cfg.monitor).map_err(ActionError::from).and_then(|(screen, missing)| {
+                let shown = screen_for(m.cfg.monitor, active).map_err(ActionError::from).and_then(|(screen, missing)| {
                     if let Some(text) = missing {
                         problems.push((m.cfg.name.clone(), text));
                     }

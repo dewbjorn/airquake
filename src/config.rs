@@ -20,6 +20,8 @@ fn yes() -> bool {
 pub enum Monitor {
     #[default]
     Mouse,
+    // the monitor of the window that had focus when the hotkey was pressed
+    Active,
     Number(u32),
 }
 
@@ -37,8 +39,9 @@ impl TryFrom<RawMonitor> for Monitor {
         match raw {
             RawMonitor::Number(n) if n >= 1 => Ok(Monitor::Number(n)),
             RawMonitor::Text(text) if text == "mouse" => Ok(Monitor::Mouse),
+            RawMonitor::Text(text) if text == "active" => Ok(Monitor::Active),
             RawMonitor::Number(n) => Err(format!("monitor {n} does not exist, numbers start at 1")),
-            RawMonitor::Text(text) => Err(format!("monitor must be \"mouse\" or a number, not \"{text}\"")),
+            RawMonitor::Text(text) => Err(format!("monitor must be \"mouse\", \"active\" or a number, not \"{text}\"")),
         }
     }
 }
@@ -47,6 +50,7 @@ impl From<Monitor> for RawMonitor {
     fn from(monitor: Monitor) -> RawMonitor {
         match monitor {
             Monitor::Mouse => RawMonitor::Text("mouse".into()),
+            Monitor::Active => RawMonitor::Text("active".into()),
             Monitor::Number(n) => RawMonitor::Number(n),
         }
     }
@@ -362,6 +366,7 @@ mod tests {
         let with = |value: &str| parse(&MINIMAL.replace(r#""animation_ms":0"#, &format!(r#""animation_ms":0,"monitor":{value}"#)));
         assert_eq!(with("2").unwrap().apps[0].monitor, Monitor::Number(2));
         assert_eq!(with(r#""mouse""#).unwrap().apps[0].monitor, Monitor::Mouse);
+        assert_eq!(with(r#""active""#).unwrap().apps[0].monitor, Monitor::Active);
         assert!(with("0").is_err());
         assert!(with(r#""left""#).is_err());
     }
