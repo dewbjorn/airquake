@@ -3,6 +3,7 @@
 mod app;
 mod autostart;
 mod config;
+mod dim;
 mod focus_watch;
 mod geometry;
 mod hotkey;

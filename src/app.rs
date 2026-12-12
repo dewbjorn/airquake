@@ -154,6 +154,7 @@ fn create_main_window() -> windows::core::Result<HWND> {
         if RegisterClassW(&class) == 0 {
             return Err(windows::core::Error::from_thread());
         }
+        crate::dim::register()?;
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
         // a hidden top-level window, because message-only windows get neither WM_ENDSESSION nor broadcasts
         CreateWindowExW(

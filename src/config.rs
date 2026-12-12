@@ -81,6 +81,8 @@ pub struct AppConfig {
     pub monitor: Monitor,
     #[serde(default)]
     pub slide_from: Edge,
+    #[serde(default)]
+    pub dim_pct: u32,
 }
 
 impl AppConfig {
@@ -100,6 +102,7 @@ impl AppConfig {
             enabled: true,
             monitor: Monitor::Mouse,
             slide_from: Edge::Top,
+            dim_pct: 0,
         }
     }
 }
@@ -225,6 +228,9 @@ pub fn validate(config: &Config, exe_exists: impl Fn(&Path) -> bool) -> Result<(
         if app.animation_ms > 1000 {
             fail("animation_ms", "slide duration must be 0-1000 ms".into());
         }
+        if app.dim_pct > 80 {
+            fail("dim_pct", "dim must be 0-80%".into());
+        }
     }
     if errors.is_empty() {
         Ok(())
@@ -276,6 +282,7 @@ mod tests {
             enabled: true,
             monitor: Monitor::Mouse,
             slide_from: Edge::Top,
+            dim_pct: 0,
         }
     }
 
@@ -405,9 +412,10 @@ mod tests {
         app.width_pct = 5;
         app.height_pct = 101;
         app.animation_ms = 1001;
+        app.dim_pct = 81;
         let errors = validate(&Config { apps: vec![app] }, all_exist).unwrap_err();
         let fields: Vec<&str> = errors.iter().map(|e| e.field).collect();
-        assert_eq!(fields, ["name", "hotkey", "width_pct", "height_pct", "animation_ms"]);
+        assert_eq!(fields, ["name", "hotkey", "width_pct", "height_pct", "animation_ms", "dim_pct"]);
     }
 
     #[test]

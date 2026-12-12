@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{AppConfig, Monitor};
+use crate::dim::DimLayer;
 use crate::geometry::{self, Edge, Insets, Rect, Screen, Slide};
 use crate::win;
 
@@ -92,6 +93,9 @@ pub struct QuakeWindow {
     hidden: Rect,
     current: i32,
     clipped: bool,
+    dim: Option<DimLayer>,
+    dim_pct: u32,
+    on_top: bool,
 }
 
 impl QuakeWindow {
@@ -135,6 +139,9 @@ impl QuakeWindow {
             hidden: Rect::default(),
             current: 0,
             clipped: false,
+            dim: None,
+            dim_pct: 0,
+            on_top: false,
         })
     }
 
@@ -160,6 +167,9 @@ impl QuakeWindow {
         self.monitor = screen.monitor;
         self.hidden = geometry::hidden_rect(self.shown, self.monitor, self.edge);
         self.current = geometry::axis_pos(self.shown, self.edge);
+        if let Some(layer) = &self.dim {
+            layer.cover(self.monitor, self.hwnd, self.on_top)?;
+        }
         Ok(())
     }
 
@@ -209,6 +219,7 @@ impl QuakeWindow {
                 self.clip(self.current)?;
                 let z = if cfg.always_on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
                 self.place(self.current, Some(z), SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
+                self.prepare_dim(cfg)?;
                 self.current
             }
         };
@@ -232,6 +243,30 @@ impl QuakeWindow {
         }
     }
 
+    fn prepare_dim(&mut self, cfg: &AppConfig) -> windows::core::Result<()> {
+        self.dim_pct = cfg.dim_pct;
+        self.on_top = cfg.always_on_top;
+        if cfg.dim_pct == 0 {
+            self.dim = None;
+            return Ok(());
+        }
+        let layer = match self.dim.take() {
+            Some(layer) => layer,
+            None => DimLayer::create()?,
+        };
+        layer.set_alpha(0)?;
+        layer.cover(self.monitor, self.hwnd, cfg.always_on_top)?;
+        self.dim = Some(layer);
+        Ok(())
+    }
+
+    fn shade(&self, pos: i32) -> windows::core::Result<()> {
+        let Some(layer) = &self.dim else { return Ok(()) };
+        let hidden = geometry::axis_pos(self.hidden, self.edge);
+        let shown = geometry::axis_pos(self.shown, self.edge);
+        layer.set_alpha(geometry::dim_alpha(self.dim_pct, geometry::shown_fraction(pos, hidden, shown)))
+    }
+
     fn start(&mut self, from: i32, to: i32, showing: bool, cfg: &AppConfig) -> Result<(), QuakeError> {
         let full_distance = (geometry::axis_pos(self.shown, self.edge) - geometry::axis_pos(self.hidden, self.edge)).abs();
         let slide = geometry::slide_between(from, to, full_distance, cfg.animation_ms);
@@ -247,9 +282,13 @@ impl QuakeWindow {
         let pos = slide.at(elapsed);
         if let Err(e) = self.slide_to(pos, showing) {
             self.phase = Phase::Hidden;
+            if let Some(layer) = &self.dim {
+                layer.hide();
+            }
             return Err(e);
         }
         self.current = pos;
+        self.shade(pos)?;
         if !slide.finished(elapsed) {
             return Ok(true);
         }
@@ -262,6 +301,9 @@ impl QuakeWindow {
         } else {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+            if let Some(layer) = &self.dim {
+                layer.hide();
             }
             self.phase = Phase::Hidden;
         }

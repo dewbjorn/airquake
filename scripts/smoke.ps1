@@ -25,6 +25,10 @@ public static class W {
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
+    [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint key, out byte alpha, out uint flags);
+    [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 }
 '@
 
@@ -54,11 +58,12 @@ function Has-Region([IntPtr]$hwnd) {
     [void][W]::DeleteObject($rgn)
     $kind -ne 0
 }
-function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hideTitleBar = 'false') {
+function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hideTitleBar = 'false', [int]$dim = 0) {
     @"
 { "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
   "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150,
-  "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor, "hide_title_bar": $hideTitleBar } ] }
+  "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor, "hide_title_bar": $hideTitleBar,
+  "dim_pct": $dim } ] }
 "@ | Set-Content -Path $config -Encoding UTF8
 }
 function Focus-Window([IntPtr]$target) {
@@ -218,6 +223,38 @@ try {
     Press-Hotkey
     Start-Sleep -Milliseconds 800
     Check 'visible again' ([W]::IsWindowVisible($hwnd))
+
+    Press-Hotkey
+    Start-Sleep -Milliseconds 800
+    Write-Config 'top' '"mouse"' 'false' 50
+    [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    Press-Hotkey
+    Start-Sleep -Milliseconds 800
+    $dimmer = [W]::FindWindowW('airquake.dim', [NullString]::Value)
+    Check 'dim layer shown with the window' ($dimmer -ne [IntPtr]::Zero -and [W]::IsWindowVisible($dimmer))
+    if ($dimmer -ne [IntPtr]::Zero) {
+        $key = [uint32]0; $alpha = [byte]0; $flags = [uint32]0
+        [void][W]::GetLayeredWindowAttributes($dimmer, [ref]$key, [ref]$alpha, [ref]$flags)
+        Check "dim layer at 50% (alpha $alpha, want 128)" ($alpha -eq 128)
+        $dr = New-Object W+RECT
+        [void][W]::GetWindowRect($dimmer, [ref]$dr)
+        $mon = $info.rcMonitor
+        Check "dim layer covers the monitor (got $($dr.Left),$($dr.Top),$($dr.Right),$($dr.Bottom))" ($dr.Left -eq $mon.Left -and $dr.Top -eq $mon.Top -and $dr.Right -eq $mon.Right -and $dr.Bottom -eq $mon.Bottom)
+        $ex = [W]::GetWindowLongW($dimmer, -20)
+        Check 'dim layer lets clicks through and stays on top' (($ex -band 0x20) -ne 0 -and ($ex -band 0x8) -ne 0)
+        Check 'the window stays in front of the dim layer' ([W]::GetForegroundWindow() -eq $hwnd)
+        # GW_HWNDNEXT walks down the z-order, so the layer must come straight after the window
+        Check 'the dim layer sits right under the window' ([W]::GetWindow($hwnd, 2) -eq $dimmer)
+    }
+    Press-Hotkey
+    Start-Sleep -Milliseconds 800
+    Check 'dim layer hidden with the window' (-not [W]::IsWindowVisible($dimmer))
+    Write-Config 'top'
+    [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    Press-Hotkey
+    Start-Sleep -Milliseconds 800
 
     # PowerShell passes $null to a string parameter as "", which would match only untitled windows
     $main = [W]::FindWindowW('airquake.main', [NullString]::Value)

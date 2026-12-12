@@ -152,6 +152,18 @@ pub fn with_insets(visible: Rect, insets: Insets) -> Rect {
     }
 }
 
+/// How far a window at `pos` is shown, from 0 at `hidden` to 1 at `shown`.
+pub fn shown_fraction(pos: i32, hidden: i32, shown: i32) -> f64 {
+    if hidden == shown {
+        return 1.0;
+    }
+    (f64::from(pos - hidden) / f64::from(shown - hidden)).clamp(0.0, 1.0)
+}
+
+pub fn dim_alpha(dim_pct: u32, fraction: f64) -> u8 {
+    (f64::from(dim_pct.min(100) * 255) * fraction.clamp(0.0, 1.0) / 100.0).round() as u8
+}
+
 pub fn ease_out(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
@@ -192,6 +204,24 @@ mod tests {
     use super::*;
 
     const WORK: Rect = Rect { left: 0, top: 0, width: 1920, height: 1040 };
+
+    #[test]
+    fn shown_fraction_runs_from_hidden_to_shown() {
+        assert_eq!(shown_fraction(-400, -400, 0), 0.0);
+        assert_eq!(shown_fraction(-100, -400, 0), 0.75);
+        assert_eq!(shown_fraction(0, -400, 0), 1.0);
+        assert_eq!(shown_fraction(1040, 1040, 640), 0.0);
+        assert_eq!(shown_fraction(840, 1040, 640), 0.5);
+    }
+
+    #[test]
+    fn dim_alpha_scales_with_how_far_the_window_is_shown() {
+        assert_eq!(dim_alpha(40, 1.0), 102);
+        assert_eq!(dim_alpha(50, 1.0), 128);
+        assert_eq!(dim_alpha(40, 0.5), 51);
+        assert_eq!(dim_alpha(40, 0.0), 0);
+        assert_eq!(dim_alpha(0, 1.0), 0);
+    }
 
     #[test]
     fn full_width_40_percent() {

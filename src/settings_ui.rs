@@ -327,6 +327,13 @@ impl SettingsApp {
             });
             ui.end_row();
 
+            ui.label("Dim behind");
+            ui.vertical(|ui| {
+                ui.add(egui::Slider::new(&mut app.dim_pct, 0..=80).suffix("%"));
+                field_error(ui, &errors, index, "dim_pct");
+            });
+            ui.end_row();
+
             ui.label("");
             ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
             ui.end_row();
