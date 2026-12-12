@@ -335,6 +335,10 @@ impl SettingsApp {
             ui.end_row();
 
             ui.label("");
+            ui.checkbox(&mut app.show_at_edge, "Show when the mouse rests on the edge");
+            ui.end_row();
+
+            ui.label("");
             ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
             ui.end_row();
 

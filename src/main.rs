@@ -4,6 +4,7 @@ mod app;
 mod autostart;
 mod config;
 mod dim;
+mod edge_trigger;
 mod focus_watch;
 mod geometry;
 mod hotkey;

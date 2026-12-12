@@ -18,8 +18,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MONITORINFOF_PRIMARY,
-    EnumWindows, GetCursorPos, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
-    IsWindowVisible, MessageBoxW, GW_OWNER, MB_ICONERROR, MB_OK,
+    EnumWindows, GetClassNameW, GetCursorPos, GetShellWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsWindowVisible, MessageBoxW, GW_OWNER, MB_ICONERROR, MB_OK,
 };
 
 use crate::geometry::{Insets, Rect, Screen};
@@ -214,6 +214,26 @@ pub fn screens() -> windows::core::Result<Vec<Screen>> {
     let mut screens = found.into_iter().map(screen_of).collect::<windows::core::Result<Vec<_>>>()?;
     screens.sort_by_key(|s| s.number);
     Ok(screens)
+}
+
+pub fn cursor_pos() -> windows::core::Result<(i32, i32)> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point)? };
+    Ok((point.x, point.y))
+}
+
+/// A game, video or presentation filling its whole monitor. The desktop also fills it, but is not one.
+pub fn is_fullscreen(hwnd: HWND) -> windows::core::Result<bool> {
+    if hwnd.is_invalid() || hwnd == unsafe { GetShellWindow() } {
+        return Ok(false);
+    }
+    let mut class = [0u16; 32];
+    let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    let class = String::from_utf16_lossy(&class[..len]);
+    if class == "Progman" || class == "WorkerW" {
+        return Ok(false);
+    }
+    Ok(window_rect(hwnd)? == screen_of_window(hwnd)?.monitor)
 }
 
 pub fn screen_of_window(hwnd: HWND) -> windows::core::Result<Screen> {

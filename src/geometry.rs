@@ -34,6 +34,22 @@ impl Rect {
     fn bottom(self) -> i32 {
         self.top + self.height
     }
+
+    fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right() && y >= self.top && y < self.bottom()
+    }
+}
+
+/// Whether the cursor at `x`,`y` rests on `edge` of `monitor`, within the stretch `along` covers.
+/// An edge shared with another monitor does not count: the cursor passes straight through it.
+pub fn touches_edge(x: i32, y: i32, monitor: Rect, along: Rect, edge: Edge, monitors: &[Rect]) -> bool {
+    let (on_edge, beyond, within) = match edge {
+        Edge::Top => (y == monitor.top, (x, y - 1), x >= along.left && x < along.right()),
+        Edge::Bottom => (y == monitor.bottom() - 1, (x, y + 1), x >= along.left && x < along.right()),
+        Edge::Left => (x == monitor.left, (x - 1, y), y >= along.top && y < along.bottom()),
+        Edge::Right => (x == monitor.right() - 1, (x + 1, y), y >= along.top && y < along.bottom()),
+    };
+    on_edge && within && !monitors.iter().any(|m| m.contains(beyond.0, beyond.1))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +220,32 @@ mod tests {
     use super::*;
 
     const WORK: Rect = Rect { left: 0, top: 0, width: 1920, height: 1040 };
+
+    const LEFT: Rect = Rect { left: -1920, top: 0, width: 1920, height: 1080 };
+    const MAIN: Rect = Rect { left: 0, top: 0, width: 1920, height: 1080 };
+    const HALF: Rect = Rect { left: 480, top: 0, width: 960, height: 540 };
+
+    #[test]
+    fn touches_the_top_edge_within_the_window_span() {
+        assert!(touches_edge(960, 0, MAIN, HALF, Edge::Top, &[LEFT, MAIN]));
+        assert!(!touches_edge(960, 1, MAIN, HALF, Edge::Top, &[LEFT, MAIN]));
+        assert!(!touches_edge(100, 0, MAIN, HALF, Edge::Top, &[LEFT, MAIN]));
+    }
+
+    #[test]
+    fn touches_the_bottom_and_right_edges_on_their_last_pixel() {
+        let full = Rect { left: 0, top: 540, width: 1920, height: 540 };
+        assert!(touches_edge(960, 1079, MAIN, full, Edge::Bottom, &[LEFT, MAIN]));
+        let side = Rect { left: 960, top: 0, width: 960, height: 1080 };
+        assert!(touches_edge(1919, 500, MAIN, side, Edge::Right, &[LEFT, MAIN]));
+    }
+
+    #[test]
+    fn an_edge_shared_with_another_monitor_does_not_count() {
+        let side = Rect { left: 0, top: 0, width: 960, height: 1080 };
+        assert!(!touches_edge(0, 500, MAIN, side, Edge::Left, &[LEFT, MAIN]));
+        assert!(touches_edge(-1920, 500, LEFT, Rect { left: -1920, ..side }, Edge::Left, &[LEFT, MAIN]));
+    }
 
     #[test]
     fn shown_fraction_runs_from_hidden_to_shown() {

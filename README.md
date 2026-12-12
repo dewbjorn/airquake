@@ -12,6 +12,7 @@ Airquake turns any Windows program into a drop-down window, like the console in 
 - One hotkey per program. If the program isn't running, Airquake launches it first.
 - Record a hotkey by pressing it, including combinations with the Win key.
 - Slides in from the top, bottom, left or right edge of the screen.
+- Can also slide in when the mouse rests on that edge.
 - Shows on a monitor you choose, the one under the mouse, or the one with the active window.
 - Keeps the size you drag the window to and the monitor you move it to.
 - Optionally hides when you click elsewhere, stays on top, stays out of the taskbar, and hides the title bar.

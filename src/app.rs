@@ -10,6 +10,7 @@ use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{self, AppConfig, Config, ConfigError, Monitor};
+use crate::edge_trigger::EdgeDwell;
 use crate::geometry::{self, Rect, Screen};
 use crate::focus_watch::{self, FocusError, FocusHook, MoveSizeHook};
 use crate::hotkey::{self, Hotkey};
@@ -31,6 +33,7 @@ use crate::window_finder::{self, FindError, PendingLaunch};
 
 const ANIM_TIMER: usize = 1;
 const LAUNCH_TIMER: usize = 2;
+const EDGE_TIMER: usize = 3;
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -68,6 +71,7 @@ struct Managed {
     pending: Option<PendingLaunch>,
     return_to: Option<HWND>,
     drag_start: Option<Rect>,
+    edge: EdgeDwell,
 }
 
 struct App {
@@ -79,6 +83,7 @@ struct App {
     settings: Option<Child>,
     // the window that had focus before the latest foreground change
     last_foreground: HWND,
+    edge_timer: bool,
 }
 
 struct SingleInstance(HANDLE);
@@ -132,7 +137,7 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     let _move_size = MoveSizeHook::install(hwnd)?;
     install_panic_hook();
     let last_foreground = unsafe { GetForegroundWindow() };
-    let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None, last_foreground };
+    let mut app = App { hwnd, config_path, tray, taskbar, apps: Vec::new(), settings: None, last_foreground, edge_timer: false };
     app.apply(cfg);
     if startup == Startup::OpenSettings {
         app.on_open_settings();
@@ -205,6 +210,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::Hotkey(id) => app.on_hotkey(id),
             Event::AnimTimer => app.on_anim_timer(),
             Event::LaunchTimer => app.on_launch_timer(),
+            Event::EdgeTimer => app.on_edge_timer(),
             Event::Reload => app.reload(),
             Event::Foreground(hwnd) => app.on_foreground(hwnd),
             Event::Tray(lparam) => app.on_tray(lparam),
@@ -228,6 +234,7 @@ enum Event {
     Hotkey(i32),
     AnimTimer,
     LaunchTimer,
+    EdgeTimer,
     Reload,
     Foreground(HWND),
     Tray(LPARAM),
@@ -246,6 +253,7 @@ fn route(msg: &MSG, main: HWND) -> Event {
         WM_HOTKEY => Event::Hotkey(msg.wParam.0 as i32),
         WM_TIMER if msg.wParam.0 == ANIM_TIMER => Event::AnimTimer,
         WM_TIMER if msg.wParam.0 == LAUNCH_TIMER => Event::LaunchTimer,
+        WM_TIMER if msg.wParam.0 == EDGE_TIMER => Event::EdgeTimer,
         ipc::WM_APP_RELOAD => Event::Reload,
         ipc::WM_APP_FOREGROUND => Event::Foreground(HWND(msg.lParam.0 as *mut c_void)),
         ipc::WM_APP_TRAY => Event::Tray(msg.lParam),
@@ -349,7 +357,8 @@ impl App {
                     false
                 }
             };
-            let mut managed = Managed { cfg: app_cfg, registered, window, pending, return_to: None, drag_start: None };
+            let mut managed =
+                Managed { cfg: app_cfg, registered, window, pending, return_to: None, drag_start: None, edge: EdgeDwell::default() };
             if managed.window.is_none() && managed.pending.is_none() {
                 self.attach_existing(&mut managed);
             }
@@ -362,6 +371,65 @@ impl App {
                 }
             }
         }
+        self.sync_edge_timer();
+    }
+
+    // polling only while some app shows at the edge; a mouse hook would cost more for every app
+    fn sync_edge_timer(&mut self) {
+        let wanted = self.apps.iter().any(|m| m.cfg.show_at_edge);
+        if wanted == self.edge_timer {
+            return;
+        }
+        let result = if wanted {
+            start_timer(self.hwnd, EDGE_TIMER, 50)
+        } else {
+            unsafe { KillTimer(Some(self.hwnd), EDGE_TIMER) }
+        };
+        match result {
+            Ok(()) => self.edge_timer = wanted,
+            Err(e) => self.report("edge trigger", &e.to_string()),
+        }
+    }
+
+    fn on_edge_timer(&mut self) {
+        let due = match self.edge_due(Instant::now()) {
+            Ok(due) => due,
+            Err(e) => return self.report("edge trigger", &e.to_string()),
+        };
+        for index in due {
+            if let Err(e) = self.toggle(index) {
+                let name = self.apps[index].cfg.name.clone();
+                self.report(&name, &e.to_string());
+            }
+        }
+    }
+
+    /// The apps whose edge the cursor has rested on long enough to slide them in.
+    fn edge_due(&mut self, now: Instant) -> windows::core::Result<Vec<usize>> {
+        let (x, y) = win::cursor_pos()?;
+        let screens = win::screens()?;
+        let monitors: Vec<Rect> = screens.iter().map(|s| s.monitor).collect();
+        let button_down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|&vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0);
+        let foreground = unsafe { GetForegroundWindow() };
+        let blocked = button_down || win::is_fullscreen(foreground)?;
+        let mut due = Vec::new();
+        for (index, m) in self.apps.iter_mut().enumerate() {
+            if !m.cfg.show_at_edge {
+                continue;
+            }
+            let hidden = m.pending.is_none()
+                && m.window.as_ref().is_none_or(|w| matches!(w.kind(), PhaseKind::Hidden | PhaseKind::SlidingOut));
+            let touching = hidden && !blocked && {
+                let active = (!foreground.is_invalid()).then_some(foreground);
+                let (screen, _) = screen_for(m.cfg.monitor, active)?;
+                let along = geometry::shown_rect(screen.work, m.cfg.width_pct, m.cfg.height_pct, m.cfg.slide_from);
+                geometry::touches_edge(x, y, screen.monitor, along, m.cfg.slide_from, &monitors)
+            };
+            if m.edge.update(touching, now) {
+                due.push(index);
+            }
+        }
+        Ok(due)
     }
 
     fn attach_existing(&self, managed: &mut Managed) {
@@ -696,6 +764,7 @@ mod tests {
         let main = HWND(1 as *mut c_void);
         assert_eq!(route(&msg(main, WM_TIMER, ANIM_TIMER), main), Event::AnimTimer);
         assert_eq!(route(&msg(main, WM_TIMER, LAUNCH_TIMER), main), Event::LaunchTimer);
+        assert_eq!(route(&msg(main, WM_TIMER, EDGE_TIMER), main), Event::EdgeTimer);
     }
 
     #[test]

@@ -58,12 +58,12 @@ function Has-Region([IntPtr]$hwnd) {
     [void][W]::DeleteObject($rgn)
     $kind -ne 0
 }
-function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hideTitleBar = 'false', [int]$dim = 0) {
+function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hideTitleBar = 'false', [int]$dim = 0, [string]$atEdge = 'false') {
     @"
 { "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
   "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150,
   "hide_on_focus_loss": false, "slide_from": "$edge", "monitor": $monitor, "hide_title_bar": $hideTitleBar,
-  "dim_pct": $dim } ] }
+  "dim_pct": $dim, "show_at_edge": $atEdge } ] }
 "@ | Set-Content -Path $config -Encoding UTF8
 }
 function Focus-Window([IntPtr]$target) {
@@ -250,6 +250,28 @@ try {
     Press-Hotkey
     Start-Sleep -Milliseconds 800
     Check 'dim layer hidden with the window' (-not [W]::IsWindowVisible($dimmer))
+
+    Write-Config 'top' '"mouse"' 'false' 0 'true'
+    [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    $mon = $info.rcMonitor
+    $centerX = [int](($mon.Left + $mon.Right) / 2)
+    [void][W]::SetCursorPos($centerX, $mon.Top)
+    Start-Sleep -Milliseconds 100
+    [void][W]::SetCursorPos($pt.X, $pt.Y)
+    Start-Sleep -Milliseconds 600
+    Check 'passing the top edge does not show the window' (-not [W]::IsWindowVisible($hwnd))
+    [void][W]::SetCursorPos($mon.Left + 20, $mon.Top)
+    Start-Sleep -Milliseconds 600
+    Check 'resting on the edge beside the window span does not show it' (-not [W]::IsWindowVisible($hwnd))
+    [void][W]::SetCursorPos($centerX, $mon.Top)
+    Start-Sleep -Milliseconds 800
+    Check 'resting on the top edge shows the window' ([W]::IsWindowVisible($hwnd))
+    [void][W]::SetCursorPos($pt.X, $pt.Y)
+    Press-Hotkey
+    Start-Sleep -Milliseconds 800
+    Check 'the hotkey still hides an edge-shown window' (-not [W]::IsWindowVisible($hwnd))
+
     Write-Config 'top'
     [void][W]::PostMessageW([W]::FindWindowW('airquake.main', [NullString]::Value), 0x8001, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 500

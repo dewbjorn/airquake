@@ -83,6 +83,8 @@ pub struct AppConfig {
     pub slide_from: Edge,
     #[serde(default)]
     pub dim_pct: u32,
+    #[serde(default)]
+    pub show_at_edge: bool,
 }
 
 impl AppConfig {
@@ -103,6 +105,7 @@ impl AppConfig {
             monitor: Monitor::Mouse,
             slide_from: Edge::Top,
             dim_pct: 0,
+            show_at_edge: false,
         }
     }
 }
@@ -283,6 +286,7 @@ mod tests {
             monitor: Monitor::Mouse,
             slide_from: Edge::Top,
             dim_pct: 0,
+            show_at_edge: false,
         }
     }
 
