@@ -26,6 +26,7 @@ use super::ax::{self, Element};
 use super::finder::{self, PendingLaunch};
 use super::ipc::{self, AcquireError, Instance, IpcError, Request};
 use super::keys;
+use super::proxy;
 use super::quake::{self, PhaseKind, QuakeWindow, ToggleAction};
 use super::screens;
 use super::MacError;
@@ -156,6 +157,11 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     };
     if !ax::is_trusted(true) {
         app.report("Airquake", &MacError::NotTrusted.to_string());
+    } else if !proxy::can_capture(true) {
+        app.report(
+            "Airquake",
+            "Without Screen Recording permission windows cannot slide off the screen, because macOS keeps them partly visible and below the menu bar. Turn it on in System Settings > Privacy & Security > Screen Recording, then start Airquake again",
+        );
     }
     app.apply(cfg);
     if startup == Startup::OpenSettings {
@@ -339,7 +345,7 @@ impl App {
     }
 
     fn animating(&self) -> bool {
-        self.apps.iter().any(|m| m.window.as_ref().is_some_and(|w| matches!(w.kind(), PhaseKind::SlidingIn | PhaseKind::SlidingOut)))
+        self.apps.iter().any(|m| m.window.as_ref().is_some_and(QuakeWindow::animating))
     }
 
     fn taken(&self) -> Vec<u32> {
@@ -580,7 +586,7 @@ impl App {
         let mut problems = Vec::new();
         for m in &mut self.apps {
             let Some(window) = &mut m.window else { continue };
-            if matches!(window.kind(), PhaseKind::Hidden | PhaseKind::Shown) {
+            if !window.animating() {
                 continue;
             }
             if !window.is_alive() {

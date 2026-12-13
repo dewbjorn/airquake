@@ -39,14 +39,14 @@ Airquake runs in the system tray. Run the exe again any time to get back to the 
 
 1. Download `airquake-*-macos.zip` from the [latest release](https://github.com/dewbjorn/airquake/releases/latest). The one app runs on Intel and Apple silicon Macs.
 2. Unzip it and move `Airquake.app` to Applications. The app isn't notarized, so clear the download flag once: `xattr -dr com.apple.quarantine /Applications/Airquake.app`.
-3. Open it. macOS asks for Accessibility permission, which Airquake needs to move other apps' windows. Turn it on in System Settings > Privacy & Security > Accessibility.
+3. Open it. macOS asks for two permissions in System Settings > Privacy & Security. Accessibility lets Airquake move other apps' windows. Screen Recording lets it take a picture of the window for the slide.
 4. Add apps as on Windows. Pick the `.app` from Applications. Hotkeys use Ctrl, Opt, Shift and Cmd.
 
 Airquake lives in the menu bar. Open the app again to get back to the settings.
 
 macOS works differently in a few places:
 
-- A window can't go under the menu bar, so sliding from the top shows and hides the window without moving it. The other edges slide.
+- macOS keeps every window below the menu bar and partly on screen, so Airquake slides a picture of the window and swaps the real one in when the slide ends. Without Screen Recording permission the real window slides as far as macOS lets it, and from the top it just appears.
 - macOS has no way to hide one window of another app. When the window is the app's only one, Airquake hides the app. Otherwise it minimizes the window, so the app's other windows stay.
 - One app can't keep another app's window on top, out of the Dock, or without its title bar, so those settings are Windows only.
 - Recording a hotkey reads the keys the settings window gets. A hotkey another app already owns may not reach it.

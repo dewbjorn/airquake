@@ -8,6 +8,7 @@ pub mod dim;
 pub mod finder;
 pub mod ipc;
 pub mod keys;
+pub mod proxy;
 pub mod quake;
 pub mod recorder;
 pub mod screens;

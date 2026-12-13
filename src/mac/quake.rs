@@ -1,16 +1,23 @@
 //! One adopted window and its slide in and out.
 //!
-//! macOS has no public way to hide a single window of another app, so a window slides as far
-//! toward its edge as macOS lets it go and then leaves: the whole app is hidden when this is
-//! its only window, otherwise the window is minimized so the app's other windows stay.
+//! macOS keeps another app's window below the menu bar and partly on screen, so the real window
+//! cannot slide off the screen. With Screen Recording permission Airquake slides a picture of
+//! it instead (see proxy.rs) and swaps the real window in or out while the picture covers it.
+//! Without the permission the real window slides as far as macOS lets it.
+//!
+//! There is no public way to hide one window of another app either: the whole app is hidden
+//! when this is its only window, otherwise the window is minimized so the others stay.
 
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::CGImage;
 
 use super::ax::Element;
 use super::dim::DimLayer;
+use super::proxy::{self, Proxy};
 use super::MacError;
 use crate::config::AppConfig;
 use crate::geometry::{self, Edge, Rect, Screen, Slide};
@@ -55,6 +62,17 @@ pub fn slide_area(screen: &Screen, edge: Edge) -> Rect {
     }
 }
 
+/// Where the picture is visible: the screen below the menu bar, so a window from the top
+/// comes out from under it.
+fn proxy_clip(screen_monitor: Rect, work_top: i32) -> Rect {
+    Rect { top: work_top, height: screen_monitor.top + screen_monitor.height - work_top, ..screen_monitor }
+}
+
+// long enough for an unhidden app to draw its window before the picture over it goes
+const HANDOFF: Duration = Duration::from_millis(120);
+// the picture reaches the screen a frame or two after it is ordered in; the window goes after
+const COVERED: Duration = Duration::from_millis(40);
+
 pub struct QuakeWindow {
     window: Element,
     app: Element,
@@ -75,6 +93,16 @@ pub struct QuakeWindow {
     // the frame the app took after the last slide in; apps such as terminals round the size
     // Airquake asks for, so only a change from this frame is the user's
     settled: Option<Rect>,
+    clip: Rect,
+    proxy: Option<Proxy>,
+    // how the window looked the last time it was on screen; a hidden window cannot be captured
+    snapshot: Option<CFRetained<CGImage>>,
+    // the running slide moves the picture, not the window
+    proxied: bool,
+    // the window is back under the picture, which goes at this time
+    handoff: Option<Instant>,
+    // the picture covers the window from this time, so it can be sent away
+    away_at: Option<Instant>,
 }
 
 impl QuakeWindow {
@@ -101,7 +129,16 @@ impl QuakeWindow {
             dim_pct: 0,
             refocus: false,
             settled: None,
+            clip: Rect::default(),
+            proxy: None,
+            snapshot: None,
+            proxied: false,
+            handoff: None,
+            away_at: None,
         };
+        if proxy::can_capture(false) {
+            adopted.snapshot = proxy::capture(id);
+        }
         let prepared = (|| {
             if enhanced_ui_off {
                 adopted.app.set_enhanced_ui(false)?;
@@ -131,6 +168,11 @@ impl QuakeWindow {
 
     pub fn visible_rect(&self) -> Result<Rect, MacError> {
         self.window.frame()
+    }
+
+    /// Whether `step` has more to do: a slide, or the picture still covering the window.
+    pub fn animating(&self) -> bool {
+        matches!(self.phase, Phase::Sliding { .. }) || self.handoff.is_some()
     }
 
     pub fn kind(&self) -> PhaseKind {
@@ -209,35 +251,75 @@ impl QuakeWindow {
     pub fn show(&mut self, cfg: &AppConfig, screen: Screen, activate: bool) -> Result<(), MacError> {
         let from = match self.phase {
             Phase::Shown | Phase::Sliding { showing: true, .. } => return Ok(()),
-            Phase::Sliding { showing: false, .. } => self.current,
+            // the window is still away while the picture slides, so the slide just turns around
+            Phase::Sliding { showing: false, .. } => {
+                // turned around before the window left: it is still there under the picture
+                self.away_at = None;
+                self.current
+            }
             Phase::Hidden => {
-                self.come_back()?;
                 self.edge = cfg.slide_from;
                 self.monitor = screen.monitor;
+                self.clip = proxy_clip(screen.monitor, screen.work.top);
                 self.shown = geometry::shown_rect(slide_area(&screen, cfg.slide_from), cfg.width_pct, cfg.height_pct, cfg.slide_from);
                 self.hidden = geometry::hidden_rect(self.shown, screen.monitor, self.edge);
                 self.current = geometry::axis_pos(self.hidden, self.edge);
-                self.window.set_size(self.shown.width, self.shown.height)?;
-                self.place(self.current)?;
+                self.proxied = self.snapshot.is_some() && proxy::can_capture(false);
+                if self.proxied {
+                    // placed while away, so it comes back where the picture ends
+                    self.window.set_size(self.shown.width, self.shown.height)?;
+                    self.place(geometry::axis_pos(self.shown, self.edge))?;
+                    let image = self.snapshot.clone().expect("checked above");
+                    let at = geometry::with_axis_pos(self.shown, self.edge, self.current);
+                    let clip = self.clip;
+                    self.proxy()?.show(&image, clip, at)?;
+                } else {
+                    self.come_back()?;
+                    self.window.set_size(self.shown.width, self.shown.height)?;
+                    self.place(self.current)?;
+                }
                 self.prepare_dim(cfg)?;
                 self.current
             }
         };
-        self.start(from, geometry::axis_pos(self.shown, self.edge), true, cfg)?;
-        if activate {
-            self.focus()?;
-        } else {
-            self.window.raise()?;
-        }
         self.refocus = activate;
+        self.start(from, geometry::axis_pos(self.shown, self.edge), true, cfg)?;
+        if !self.proxied {
+            if activate {
+                self.focus()?;
+            } else {
+                self.window.raise()?;
+            }
+        }
         Ok(())
+    }
+
+    fn proxy(&mut self) -> Result<&mut Proxy, MacError> {
+        if self.proxy.is_none() {
+            self.proxy = Some(Proxy::create()?);
+        }
+        Ok(self.proxy.as_mut().expect("created above"))
     }
 
     pub fn hide(&mut self, cfg: &AppConfig) -> Result<(), MacError> {
         match self.phase {
-            Phase::Hidden | Phase::Sliding { showing: false, .. } => Ok(()),
-            Phase::Shown | Phase::Sliding { showing: true, .. } => self.start(self.current, geometry::axis_pos(self.hidden, self.edge), false, cfg),
+            Phase::Hidden | Phase::Sliding { showing: false, .. } => return Ok(()),
+            // the picture is sliding and the window still away, so the slide just turns around
+            Phase::Sliding { showing: true, .. } => {}
+            Phase::Shown => {
+                self.handoff = None;
+                let image = if proxy::can_capture(false) { proxy::capture(self.id) } else { None };
+                self.proxied = image.is_some();
+                if let Some(image) = image {
+                    let at = geometry::with_axis_pos(self.shown, self.edge, self.current);
+                    let clip = self.clip;
+                    self.proxy()?.show(&image, clip, at)?;
+                    self.snapshot = Some(image);
+                    self.away_at = Some(Instant::now() + COVERED);
+                }
+            }
         }
+        self.start(self.current, geometry::axis_pos(self.hidden, self.edge), false, cfg)
     }
 
     fn prepare_dim(&mut self, cfg: &AppConfig) -> Result<(), MacError> {
@@ -272,12 +354,33 @@ impl QuakeWindow {
 
     /// Moves the slide on to `now`. True while there is more to do.
     pub fn step(&mut self, now: Instant) -> Result<bool, MacError> {
+        if let Some(until) = self.handoff {
+            if now < until {
+                return Ok(true);
+            }
+            self.handoff = None;
+            if let Some(proxy) = &self.proxy {
+                proxy.hide();
+            }
+            return Ok(false);
+        }
         let Phase::Sliding { slide, started, showing } = self.phase else {
             return Ok(false);
         };
+        if self.away_at.is_some_and(|at| now >= at) {
+            self.away_at = None;
+            self.send_away()?;
+        }
         let elapsed = now.saturating_duration_since(started).as_millis().min(u128::from(u32::MAX)) as u32;
         let pos = slide.at(elapsed);
-        if let Err(e) = self.place(pos) {
+        let moved = match (&self.proxy, self.proxied) {
+            (Some(proxy), true) => {
+                proxy.move_to(geometry::with_axis_pos(self.shown, self.edge, pos));
+                Ok(())
+            }
+            _ => self.place(pos),
+        };
+        if let Err(e) = moved {
             self.phase = Phase::Hidden;
             if let Some(layer) = &self.dim {
                 layer.hide();
@@ -291,12 +394,18 @@ impl QuakeWindow {
         }
         if showing {
             self.phase = Phase::Shown;
+            if self.proxied {
+                self.come_back()?;
+                self.handoff = Some(now + HANDOFF);
+            }
             // an app may round its size to whole rows or refuse a size while it moves
             self.window.set_size(self.shown.width, self.shown.height)?;
             self.place(pos)?;
             self.settled = Some(self.window.frame()?);
             if std::mem::take(&mut self.refocus) {
                 self.focus()?;
+            } else {
+                self.window.raise()?;
             }
             if let Some(layer) = &self.dim {
                 layer.cover(self.monitor, self.id)?;
@@ -307,9 +416,15 @@ impl QuakeWindow {
             if let Some(layer) = &self.dim {
                 layer.hide();
             }
-            self.send_away()?;
+            self.away_at = None;
+            if self.away.is_none() {
+                self.send_away()?;
+            }
+            if let (Some(proxy), true) = (&self.proxy, self.proxied) {
+                proxy.hide();
+            }
         }
-        Ok(false)
+        Ok(self.handoff.is_some())
     }
 
     fn place(&self, pos: i32) -> Result<(), MacError> {
