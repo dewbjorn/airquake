@@ -8,6 +8,7 @@ mod edge_trigger;
 mod focus_watch;
 mod geometry;
 mod hotkey;
+mod placement;
 mod ipc;
 mod quake_window;
 mod recorder;
