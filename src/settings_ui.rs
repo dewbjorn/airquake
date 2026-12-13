@@ -436,7 +436,16 @@ impl SettingsApp {
                 }
                 ui.end_row();
             });
-            if cfg!(target_os = "macos") {
+            #[cfg(target_os = "macos")]
+            {
+                if ui.checkbox(&mut app.smooth_slide, "Smooth slide (needs Screen Recording)").changed() && app.smooth_slide {
+                    crate::mac::proxy::can_capture(true);
+                }
+                if app.smooth_slide {
+                    hint(ui, "Slides a picture of the window, so it can leave the screen. Turn on Airquake in System Settings > Privacy & Security > Screen Recording, then restart Airquake.");
+                } else {
+                    hint(ui, "macOS keeps windows below the menu bar and partly on screen, so the window slides as far as it can and rolls down from the top.");
+                }
                 hint(ui, "macOS does not let one app keep another app's window on top, out of the Dock, or without its title bar.");
             }
             if app.dim_pct > 0 {

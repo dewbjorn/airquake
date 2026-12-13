@@ -1,9 +1,10 @@
 //! One adopted window and its slide in and out.
 //!
 //! macOS keeps another app's window below the menu bar and partly on screen, so the real window
-//! cannot slide off the screen. With Screen Recording permission Airquake slides a picture of
-//! it instead (see proxy.rs) and swaps the real window in or out while the picture covers it.
-//! Without the permission the real window slides as far as macOS lets it.
+//! cannot slide off the screen. With smooth slide on and Screen Recording permission, Airquake
+//! slides a picture of it instead (see proxy.rs) and swaps the real window in or out while the
+//! picture covers it. Otherwise the real window slides as far as macOS lets it, and from the top
+//! it rolls down: its top stays below the menu bar while its height grows.
 //!
 //! There is no public way to hide one window of another app either: the whole app is hidden
 //! when this is its only window, otherwise the window is minimized so the others stay.
@@ -106,7 +107,7 @@ pub struct QuakeWindow {
 }
 
 impl QuakeWindow {
-    pub fn adopt(window: Element) -> Result<QuakeWindow, MacError> {
+    pub fn adopt(window: Element, cfg: &AppConfig) -> Result<QuakeWindow, MacError> {
         let pid = window.pid()?;
         let id = window.window_id()?;
         let app = Element::application(pid);
@@ -136,7 +137,7 @@ impl QuakeWindow {
             handoff: None,
             away_at: None,
         };
-        if proxy::can_capture(false) {
+        if cfg.smooth_slide && proxy::can_capture(false) {
             adopted.snapshot = proxy::capture(id);
         }
         let prepared = (|| {
@@ -264,7 +265,7 @@ impl QuakeWindow {
                 self.shown = geometry::shown_rect(slide_area(&screen, cfg.slide_from), cfg.width_pct, cfg.height_pct, cfg.slide_from);
                 self.hidden = geometry::hidden_rect(self.shown, screen.monitor, self.edge);
                 self.current = geometry::axis_pos(self.hidden, self.edge);
-                self.proxied = self.snapshot.is_some() && proxy::can_capture(false);
+                self.proxied = cfg.smooth_slide && self.snapshot.is_some() && proxy::can_capture(false);
                 if self.proxied {
                     // placed while away, so it comes back where the picture ends
                     self.window.set_size(self.shown.width, self.shown.height)?;
@@ -274,8 +275,14 @@ impl QuakeWindow {
                     let clip = self.clip;
                     self.proxy()?.show(&image, clip, at)?;
                 } else {
+                    // a hidden app keeps the size it is given but not the position
+                    if self.edge == Edge::Top {
+                        self.roll(self.current)?;
+                    }
                     self.come_back()?;
-                    self.window.set_size(self.shown.width, self.shown.height)?;
+                    if self.edge != Edge::Top {
+                        self.window.set_size(self.shown.width, self.shown.height)?;
+                    }
                     self.place(self.current)?;
                 }
                 self.prepare_dim(cfg)?;
@@ -308,7 +315,7 @@ impl QuakeWindow {
             Phase::Sliding { showing: true, .. } => {}
             Phase::Shown => {
                 self.handoff = None;
-                let image = if proxy::can_capture(false) { proxy::capture(self.id) } else { None };
+                let image = if cfg.smooth_slide && proxy::can_capture(false) { proxy::capture(self.id) } else { None };
                 self.proxied = image.is_some();
                 if let Some(image) = image {
                     let at = geometry::with_axis_pos(self.shown, self.edge, self.current);
@@ -378,7 +385,7 @@ impl QuakeWindow {
                 proxy.move_to(geometry::with_axis_pos(self.shown, self.edge, pos));
                 Ok(())
             }
-            _ => self.place(pos),
+            _ => self.place(pos).and_then(|()| self.roll(pos)),
         };
         if let Err(e) = moved {
             self.phase = Phase::Hidden;
@@ -425,6 +432,16 @@ impl QuakeWindow {
             }
         }
         Ok(self.handoff.is_some())
+    }
+
+    /// From the top the real window cannot move under the menu bar, so it shows as much of
+    /// its height as the slide has brought below the menu bar. Apps keep a minimum height.
+    fn roll(&self, pos: i32) -> Result<(), MacError> {
+        if self.edge != Edge::Top {
+            return Ok(());
+        }
+        let below_menu_bar = pos + self.shown.height - self.shown.top;
+        self.window.set_size(self.shown.width, below_menu_bar.clamp(1, self.shown.height))
     }
 
     fn place(&self, pos: i32) -> Result<(), MacError> {

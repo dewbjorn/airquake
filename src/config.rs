@@ -85,6 +85,9 @@ pub struct AppConfig {
     pub dim_pct: u32,
     #[serde(default)]
     pub show_at_edge: bool,
+    // macOS only: slide a picture of the window, which needs Screen Recording permission
+    #[serde(default)]
+    pub smooth_slide: bool,
     // picks among the program's windows when Airquake adopts one that is already open
     #[serde(default)]
     pub title: String,
@@ -115,6 +118,7 @@ impl AppConfig {
             slide_from: Edge::Top,
             dim_pct: 0,
             show_at_edge: false,
+            smooth_slide: false,
             title: String::new(),
         }
     }
@@ -327,6 +331,7 @@ mod tests {
             slide_from: Edge::Top,
             dim_pct: 0,
             show_at_edge: false,
+            smooth_slide: false,
             title: String::new(),
         }
     }

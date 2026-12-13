@@ -157,10 +157,10 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     };
     if !ax::is_trusted(true) {
         app.report("Airquake", &MacError::NotTrusted.to_string());
-    } else if !proxy::can_capture(true) {
+    } else if cfg.apps.iter().any(|a| a.enabled && a.smooth_slide) && !proxy::can_capture(true) {
         app.report(
             "Airquake",
-            "Without Screen Recording permission windows cannot slide off the screen, because macOS keeps them partly visible and below the menu bar. Turn it on in System Settings > Privacy & Security > Screen Recording, then start Airquake again",
+            "Smooth slide needs Screen Recording permission. Until it is on, windows slide as far as macOS lets them. Turn it on in System Settings > Privacy & Security > Screen Recording, then start Airquake again",
         );
     }
     app.apply(cfg);
@@ -449,7 +449,7 @@ impl App {
     fn attach_existing(&mut self, index: usize) {
         let taken = self.taken();
         let cfg = &self.apps[index].cfg;
-        let found = finder::find_existing(&cfg.exe, &cfg.title, &taken).and_then(|w| w.map(QuakeWindow::adopt).transpose());
+        let found = finder::find_existing(&cfg.exe, &cfg.title, &taken).and_then(|w| w.map(|w| QuakeWindow::adopt(w, cfg)).transpose());
         match found {
             Ok(window) => self.apps[index].window = window,
             Err(e) => {
@@ -487,7 +487,7 @@ impl App {
         }
         if m.window.is_none() {
             match finder::find_existing(&m.cfg.exe, &m.cfg.title, &taken)? {
-                Some(found) => m.window = Some(QuakeWindow::adopt(found)?),
+                Some(found) => m.window = Some(QuakeWindow::adopt(found, &m.cfg)?),
                 None => {
                     m.return_to = focus_target_now(own_pid);
                     m.pending = Some(finder::launch(&m.cfg.exe, &m.cfg.args)?);
@@ -532,7 +532,7 @@ impl App {
             match finder::poll(pending, &taken) {
                 Ok(Some(found)) => {
                     m.pending = None;
-                    let shown = QuakeWindow::adopt(found).and_then(|mut window| {
+                    let shown = QuakeWindow::adopt(found, &m.cfg).and_then(|mut window| {
                         taken.push(window.id());
                         let result = screen_for(m.cfg.monitor, front).and_then(|(screen, missing)| {
                             if let Some(text) = missing {
