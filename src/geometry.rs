@@ -8,6 +8,7 @@ pub struct Rect {
     pub height: i32,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Insets {
     pub left: i32,
@@ -103,6 +104,7 @@ pub fn slide_area(screen: &Screen, edge: Edge) -> Rect {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 /// How far `visible` must move along the slide axis to sit flush against `area`'s slide edge.
 pub fn offset_to_edge(visible: Rect, area: Rect, edge: Edge) -> i32 {
     match edge {
@@ -165,6 +167,7 @@ pub fn with_axis_pos(rect: Rect, edge: Edge, pos: i32) -> Rect {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 /// The part of `window` that lies on `monitor`, relative to the window's top-left corner.
 /// `None` when the whole window is on the monitor and needs no clipping.
 pub fn clip_to(window: Rect, monitor: Rect) -> Option<Rect> {
@@ -181,6 +184,7 @@ pub fn clip_to(window: Rect, monitor: Rect) -> Option<Rect> {
     Some(Rect { left: left - window.left, top: top - window.top, width: right - left, height: bottom - top })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn with_insets(visible: Rect, insets: Insets) -> Rect {
     Rect {
         left: visible.left - insets.left,

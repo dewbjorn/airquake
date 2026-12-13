@@ -141,8 +141,12 @@ impl fmt::Display for FieldError {
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
+    #[cfg(windows)]
     #[error("APPDATA is not set, cannot locate the config file")]
     NoAppData,
+    #[cfg(target_os = "macos")]
+    #[error("HOME is not set, cannot locate the config file")]
+    NoHome,
     #[error("cannot read {}: {source}", .path.display())]
     Read { path: PathBuf, source: io::Error },
     #[error("{} is not valid config JSON: {source}", .path.display())]
@@ -163,8 +167,11 @@ pub fn config_path() -> Result<PathBuf, ConfigError> {
     if let Some(path) = env::var_os("AIRQUAKE_CONFIG") {
         return Ok(PathBuf::from(path));
     }
-    let appdata = env::var_os("APPDATA").ok_or(ConfigError::NoAppData)?;
-    Ok(PathBuf::from(appdata).join("airquake").join("config.json"))
+    #[cfg(windows)]
+    let dir = PathBuf::from(env::var_os("APPDATA").ok_or(ConfigError::NoAppData)?);
+    #[cfg(target_os = "macos")]
+    let dir = PathBuf::from(env::var_os("HOME").ok_or(ConfigError::NoHome)?).join("Library").join("Application Support");
+    Ok(dir.join("airquake").join("config.json"))
 }
 
 pub fn parse(text: &str) -> Result<Config, serde_json::Error> {
@@ -268,16 +275,34 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
     fs::rename(&tmp, path).map_err(write_err)
 }
 
+#[cfg(windows)]
 pub fn exe_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).map(|m| !m.is_dir()).unwrap_or(false)
+}
+
+/// A program on macOS is an app bundle, which is a folder, or an executable file.
+#[cfg(target_os = "macos")]
+pub fn exe_exists(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(m) if m.is_dir() => path.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")),
+        Ok(_) => true,
+        Err(_) => false,
+    }
 }
 
 pub fn same_path(a: &Path, b: &Path) -> bool {
     normalize(a) == normalize(b)
 }
 
+#[cfg(windows)]
 fn normalize(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+// the default macOS volume ignores case; a trailing slash on a bundle path is the same bundle
+#[cfg(target_os = "macos")]
+fn normalize(path: &Path) -> String {
+    path.to_string_lossy().trim_end_matches('/').to_lowercase()
 }
 
 #[cfg(test)]
@@ -520,6 +545,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn exe_exists_checks_files_only() {
         let dir = temp_dir("exists");
@@ -532,6 +558,27 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn exe_exists_accepts_files_and_app_bundles_only() {
+        let dir = temp_dir("exists");
+        fs::create_dir_all(dir.join("X.app")).unwrap();
+        fs::write(dir.join("tool"), b"").unwrap();
+        assert!(exe_exists(&dir.join("tool")));
+        assert!(exe_exists(&dir.join("X.app")));
+        assert!(!exe_exists(&dir));
+        assert!(!exe_exists(&dir.join("missing")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn same_path_ignores_case_and_a_trailing_slash() {
+        assert!(same_path(Path::new("/Applications/Ghostty.app/"), Path::new("/applications/ghostty.app")));
+        assert!(!same_path(Path::new("/Applications/A.app"), Path::new("/Applications/B.app")));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn exe_exists_accepts_app_execution_alias() {
         let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
@@ -542,6 +589,7 @@ mod tests {
         assert!(exe_exists(&alias));
     }
 
+    #[cfg(windows)]
     #[test]
     fn same_path_ignores_case_and_slashes() {
         assert!(same_path(Path::new(r"C:\Apps\X.exe"), Path::new("c:/apps/x.EXE")));

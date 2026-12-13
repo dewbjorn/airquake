@@ -6,25 +6,55 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui;
 use thiserror::Error;
 
-use crate::autostart;
 use crate::config::{self, AppConfig, Config, ConfigError, Edge, FieldError, Monitor};
 use crate::geometry::Screen;
 use crate::hotkey::Hotkey;
-use crate::ipc::{self, IpcError};
-use crate::recorder::{Outcome, RecordingProcess};
 use crate::settings_theme::{self as theme, card, hint};
-use crate::win;
+#[cfg(windows)]
+use crate::{
+    autostart,
+    ipc::{self, IpcError},
+    recorder::{Outcome, RecordingProcess},
+    win,
+};
+#[cfg(target_os = "macos")]
+use crate::mac::{
+    autostart,
+    ipc::{self, IpcError},
+    recorder::{Outcome, RecordingProcess},
+    screens as win,
+};
+
+#[cfg(windows)]
+type PlatformError = windows::core::Error;
+#[cfg(target_os = "macos")]
+type PlatformError = crate::mac::MacError;
+
+#[cfg(windows)]
+const START_AT_LOGIN: &str = "Start with Windows";
+#[cfg(target_os = "macos")]
+const START_AT_LOGIN: &str = "Start at login";
+
+#[cfg(windows)]
+const RECORD_HINT: &str = "Press the keys now, e.g. Ctrl+Alt+`. Esc cancels.";
+#[cfg(target_os = "macos")]
+const RECORD_HINT: &str = "Press the keys now, e.g. Ctrl+Opt+`. Esc cancels.";
+
+#[cfg(windows)]
+const PROGRAM_EXTENSIONS: &[&str] = &["exe"];
+#[cfg(target_os = "macos")]
+const PROGRAM_EXTENSIONS: &[&str] = &["app"];
 
 #[derive(Debug, Error)]
 pub enum SettingsError {
     #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error("cannot read the Start with Windows setting: {0}")]
-    Registry(#[from] windows::core::Error),
+    #[error("cannot read the {START_AT_LOGIN} setting: {0}")]
+    Registry(#[from] PlatformError),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("cannot list the monitors: {0}")]
-    Screens(windows::core::Error),
+    Screens(PlatformError),
     #[error("cannot record keys: {0}")]
     Record(String),
     #[error("the built-in window icon is broken: {0}")]
@@ -133,7 +163,7 @@ impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.pick_up_external_changes();
         let focused = ui.ctx().input(|i| i.viewport().focused) != Some(false);
-        self.update_recording(focused);
+        self.update_recording(ui.ctx(), focused);
         let wait = if self.recording.is_some() { Duration::from_millis(30) } else { Duration::from_secs(1) };
         ui.ctx().request_repaint_after(wait);
         let bar = egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::symmetric(16, 10));
@@ -156,7 +186,13 @@ impl eframe::App for SettingsApp {
 }
 
 impl SettingsApp {
-    fn update_recording(&mut self, focused: bool) {
+    fn update_recording(&mut self, ctx: &egui::Context, focused: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(recording) = &mut self.recording {
+            recording.process.feed(ctx);
+        }
+        #[cfg(windows)]
+        let _ = ctx;
         let Some(recording) = &self.recording else { return };
         let state = match recording.process.state() {
             Ok(state) => state,
@@ -276,7 +312,7 @@ impl SettingsApp {
                             app.exe = PathBuf::from(text);
                         }
                         if ui.button("Browse...").clicked() {
-                            if let Some(picked) = rfd::FileDialog::new().add_filter("Programs", &["exe"]).pick_file() {
+                            if let Some(picked) = rfd::FileDialog::new().add_filter("Programs", PROGRAM_EXTENSIONS).pick_file() {
                                 app.exe = picked;
                             }
                         }
@@ -314,7 +350,7 @@ impl SettingsApp {
                         record_clicked = ui.add(button).clicked();
                     });
                     let text = if listening.is_some() {
-                        "Press the keys now, e.g. Ctrl+Alt+`. Esc cancels."
+                        RECORD_HINT
                     } else {
                         "Click Record and press the keys"
                     };
@@ -383,7 +419,9 @@ impl SettingsApp {
             ui.add_space(6.0);
             egui::Grid::new("switches").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
                 ui.checkbox(&mut app.show_at_edge, "Peek when the mouse rests on the edge");
-                ui.checkbox(&mut app.always_on_top, "Always on top while shown");
+                if cfg!(windows) {
+                    ui.checkbox(&mut app.always_on_top, "Always on top while shown");
+                }
                 ui.end_row();
                 if app.dim_pct > 0 {
                     ui.add_enabled(false, egui::Checkbox::new(&mut false, "Hide when clicking away"))
@@ -391,11 +429,16 @@ impl SettingsApp {
                 } else {
                     ui.checkbox(&mut app.hide_on_focus_loss, "Hide when clicking away");
                 }
-                ui.checkbox(&mut app.hide_from_taskbar, "Hide from taskbar");
-                ui.end_row();
-                ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
+                if cfg!(windows) {
+                    ui.checkbox(&mut app.hide_from_taskbar, "Hide from taskbar");
+                    ui.end_row();
+                    ui.checkbox(&mut app.hide_title_bar, "Hide title bar while shown");
+                }
                 ui.end_row();
             });
+            if cfg!(target_os = "macos") {
+                hint(ui, "macOS does not let one app keep another app's window on top, out of the Dock, or without its title bar.");
+            }
             if app.dim_pct > 0 {
                 hint(ui, "While dimming, only a click on the dimmed area hides the window.");
             }
@@ -433,11 +476,11 @@ impl SettingsApp {
         let expected = autostart::run_command(&self.exe);
         ui.horizontal(|ui| {
             let mut enabled = self.autostart_value.as_deref() == Some(expected.as_str());
-            if ui.checkbox(&mut enabled, "Start with Windows").changed() {
+            if ui.checkbox(&mut enabled, START_AT_LOGIN).changed() {
                 self.set_autostart(enabled, &expected);
             }
             if let Some(other) = self.autostart_value.as_deref().filter(|v| *v != expected) {
-                ui.colored_label(theme::WARN, format!("Start with Windows points to {other}"));
+                ui.colored_label(theme::WARN, format!("{START_AT_LOGIN} points to {other}"));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(theme::primary_button("Save").min_size(egui::vec2(96.0, 30.0))).clicked() {
@@ -464,7 +507,7 @@ impl SettingsApp {
         };
         match changed.and_then(|()| autostart::current(autostart::VALUE_NAME)) {
             Ok(value) => self.autostart_value = value,
-            Err(e) => self.status = Status::Error(format!("Start with Windows - {e}")),
+            Err(e) => self.status = Status::Error(format!("{START_AT_LOGIN} - {e}")),
         }
     }
 
@@ -537,7 +580,7 @@ fn merge_external(local: &Config, base: &Config, disk: &Config) -> Config {
     merged
 }
 
-fn upgrade_autostart(exe: &std::path::Path) -> windows::core::Result<Option<String>> {
+fn upgrade_autostart(exe: &std::path::Path) -> Result<Option<String>, PlatformError> {
     let value = autostart::current(autostart::VALUE_NAME)?;
     match value {
         Some(command) if autostart::is_legacy_command(&command, exe) => {
@@ -694,6 +737,7 @@ mod tests {
         app.hotkey = "alt + ctrl + `".into();
         let mut config = Config { apps: vec![app] };
         normalize_hotkeys(&mut config);
-        assert_eq!(config.apps[0].hotkey, "Ctrl+Alt+Backquote");
+        let expected = if cfg!(windows) { "Ctrl+Alt+Backquote" } else { "Ctrl+Opt+Backquote" };
+        assert_eq!(config.apps[0].hotkey, expected);
     }
 }
