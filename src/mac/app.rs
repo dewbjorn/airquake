@@ -188,12 +188,12 @@ fn add_tray() -> Result<(TrayIcon, MenuIds), AppError> {
     let quit = MenuItem::new("Quit Airquake", true, None);
     let menu = Menu::new();
     menu.append_items(&[&settings, &show_all, &reload, &PredefinedMenuItem::separator(), &quit]).map_err(|e| tray_err(&e))?;
-    let png = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/airquake.png")).map_err(|e| tray_err(&e))?;
+    let png = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/airquake-menubar.png")).map_err(|e| tray_err(&e))?;
     let icon = Icon::from_rgba(png.rgba, png.width, png.height).map_err(|e| tray_err(&e))?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(true)
-        .with_icon(icon)
+        .with_icon_templated(icon)
         .with_tooltip("Airquake")
         .build()
         .map_err(|e| tray_err(&e))?;

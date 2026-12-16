@@ -1,4 +1,4 @@
-"""Draws the Airquake icon. Run: python3 assets/make_icon.py (needs Pillow)."""
+"""Draws the Airquake icons. Run: python3 assets/make_icon.py (needs Pillow)."""
 import math
 from pathlib import Path
 
@@ -65,7 +65,15 @@ def draw(bold):
     return img
 
 
+def draw_menu_bar():
+    """Black on clear: macOS takes only the shape of a menu bar icon and tints it to match."""
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    img.putalpha(breeze(False))
+    return img
+
+
 def main():
+    draw_menu_bar().resize((44, 44), Image.LANCZOS).save(HERE / "airquake-menubar.png")
     big, small = draw(False), draw(True)
     sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
     frames = [(small if s <= 24 else big).resize((s, s), Image.LANCZOS) for s in sizes]
