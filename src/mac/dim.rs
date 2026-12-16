@@ -44,6 +44,15 @@ impl DimLayer {
         Ok(())
     }
 
+    /// Covers `monitor` above all ordinary windows, for while the shown window is away and a
+    /// picture of it, which sits higher still, slides in.
+    pub fn cover_all(&self, monitor: Rect) -> Result<(), MacError> {
+        let mtm = MainThreadMarker::new().ok_or(MacError::NotMainThread("the dim layer"))?;
+        self.panel.setFrame_display(screens::to_appkit(monitor, mtm)?, false);
+        self.panel.orderFrontRegardless();
+        Ok(())
+    }
+
     pub fn set_alpha(&self, alpha: u8) {
         self.panel.setAlphaValue(f64::from(alpha) / 255.0);
     }

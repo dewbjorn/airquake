@@ -383,7 +383,12 @@ impl QuakeWindow {
             None => DimLayer::create()?,
         };
         layer.set_alpha(0);
-        layer.cover(self.monitor, self.id)?;
+        // a window that is away cannot have anything ordered below it
+        if self.proxied {
+            layer.cover_all(self.monitor)?;
+        } else {
+            layer.cover(self.monitor, self.id)?;
+        }
         self.dim = Some(layer);
         Ok(())
     }
