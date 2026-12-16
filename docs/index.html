@@ -84,7 +84,10 @@
   .hero .actions { display: flex; justify-content: center; gap: 10px; margin-top: 38px; flex-wrap: wrap; }
   .lede-hero { max-width: 46ch; margin: 22px auto 0; font-size: 18px; color: var(--mut); }
   .vs { padding-top: 140px; }
-  .hero .meta { margin-top: 18px; font-size: 13px; color: var(--mut2); }
+  .hero .alpha { margin: 18px auto 0; font-size: 13px; color: var(--mut); max-width: 60ch; }
+  .hero .alpha a { color: var(--sky); }
+  .hero .alpha a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .hero .meta { margin-top: 10px; font-size: 13px; color: var(--mut2); }
   .hero .meta span + span::before { content: ""; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--mut2); margin: 0 10px; vertical-align: middle; }
 
   /* stage */
@@ -375,14 +378,15 @@
 
 <header class="hero">
   <div class="wrap">
-    <a class="badge" href="#changelog"><b>v0.4.3</b>Out now. See the changelog &rarr;</a>
+    <a class="badge" href="#changelog"><b>v0.4.3 alpha</b>Out now. See the changelog &rarr;</a>
     <h1>Give your programs an entrance.<span class="h1sub"><span class="vh">Works with any Windows app.</span><span aria-hidden="true">Works with <span class="rot" id="rot"><span class="rw on">Windows Terminal.</span><span class="rw">Alacritty.</span><span class="rw">Slack.</span><span class="rw">VS Code.</span><span class="rw">Obsidian.</span><span class="rw">Spotify.</span><span class="rw any">any other app.</span></span></span></span></h1>
     <p class="lede-hero">Stop Alt-Tabbing to find your terminal. Press a hotkey and the program slides in from the edge of the screen. Press it again and it's gone, and you're back where you were.</p>
     <div class="actions">
       <a class="btn primary" href="https://github.com/dewbjorn/airquake/releases/latest"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 2v9M4 7l4 4 4-4M2 14h12"/></svg>Download free for Windows</a>
       <a class="btn ghost" href="https://github.com/dewbjorn/airquake">View source</a>
     </div>
-    <div class="meta"><span>Windows 10 &amp; 11</span><span>One 12 MB exe</span><span>No installer, no account</span></div>
+    <p class="alpha">Airquake is in alpha, so expect some rough edges. If something breaks, <a href="https://github.com/dewbjorn/airquake/issues">open an issue</a>.</p>
+    <div class="meta"><span>Windows 10 &amp; 11</span><span>macOS coming soon</span><span>One 12 MB exe</span><span>No installer, no account</span></div>
   </div>
 
   <div class="stage">
@@ -620,7 +624,8 @@
     <div class="faq">
       <details><summary>Doesn't Windows Terminal already do this?</summary><p>Only for itself. Its quake mode drops down Windows Terminal and nothing else. Airquake does it for any program, with a separate hotkey and edge for each one.</p></details>
       <details><summary>Is it free?</summary><p>Yes. Download the exe and run it.</p></details>
-      <details><summary>Mac?</summary><p>Maybe.</p></details>
+      <details><summary>Is there a Mac version?</summary><p>It's coming soon. The macOS version is being built now and will get its own download.</p></details>
+      <details><summary>Is it stable?</summary><p>Not yet. Airquake is in alpha, so some apps or setups may misbehave. Please <a href="https://github.com/dewbjorn/airquake/issues">open an issue</a> when something breaks.</p></details>
       <details><summary>Why does SmartScreen warn me?</summary><p>The exe isn't signed yet. Windows warns about unsigned programs the first time they run.</p></details>
       <details><summary>One app ignores its hotkey.</summary><p>Apps running as administrator can only be controlled if Airquake runs as administrator too.</p></details>
       <details><summary>Which programs work?</summary><p>Ordinary Win32 apps, Windows Terminal and Electron apps. Several entries can use the same program, and an optional window title picks which open window each one uses.</p></details>
@@ -717,6 +722,7 @@
     document.getElementById("tiEditor").classList.toggle("focus", !open);
     editor.classList.toggle("inactive", !!open);
     dimmer.classList.toggle("on", !!open && dim);
+    wins.notes.querySelector(".small").textContent = "Slid in from the " + wins.notes.dataset.edge + ". Press the key again and it goes back.";
   }
 
   function setOpen(app) {
@@ -726,13 +732,49 @@
     syncUi();
   }
 
-  function press(app) {
+  // the hero plays a slow tour of every edge until the visitor takes over
+  const tour = [["term", "top"], ["notes", "right"], ["calc", "bottom"], ["notes", "left"]];
+  const homeEdges = Object.fromEntries(Object.entries(wins).map(([app, w]) => [app, w.dataset.edge]));
+  let touring = !reduced;
+
+  function place(app, edge) {
+    const w = wins[app];
+    if (w.dataset.edge === edge) return;
+    w.classList.add("jump");
+    w.dataset.edge = edge;
+    void w.offsetWidth;
+    w.classList.remove("jump");
+  }
+
+  async function playTour() {
+    await wait(900);
+    for (let i = 0; touring; i = (i + 1) % tour.length) {
+      const [app, edge] = tour[i];
+      place(app, edge);
+      press(app, true);
+      await wait(2600);
+      if (!touring) return;
+      press(app, true);
+      await wait(1300);
+      if (touring && i === tour.length - 1) Object.entries(homeEdges).forEach(([a, e]) => place(a, e));
+    }
+  }
+
+  function takeOver() {
+    if (!touring) return;
+    touring = false;
+    if (open) setOpen(null);
+  }
+
+  function press(app, fromTour = false) {
+    if (!fromTour) takeOver();
     flash(osd, hotkeys[app]);
     current = app;
     setOpen(open === app ? null : app);
   }
 
   async function setEdge(edge) {
+    takeOver();
     const w = wins[current];
     const wasOpen = open === current;
     if (wasOpen) { setOpen(null); await wait(320); }
@@ -748,8 +790,8 @@
 
   dockApps.forEach((b) => b.addEventListener("click", () => press(b.dataset.app)));
   dockEdges.forEach((b) => b.addEventListener("click", () => setEdge(b.dataset.edge)));
-  dimBtn.addEventListener("click", () => { dim = !dim; dimBtn.setAttribute("aria-pressed", String(dim)); syncUi(); });
-  dimmer.addEventListener("click", () => { flash(osd, hotkeys[current]); setOpen(null); });
+  dimBtn.addEventListener("click", () => { takeOver(); dim = !dim; dimBtn.setAttribute("aria-pressed", String(dim)); syncUi(); });
+  dimmer.addEventListener("click", () => { takeOver(); flash(osd, hotkeys[current]); setOpen(null); });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "`" || e.ctrlKey || e.metaKey || recording) return;
     if (e.target.closest("input, textarea")) return;
@@ -757,7 +799,7 @@
     press(current);
   });
   syncUi();
-  setTimeout(() => press("term"), reduced ? 0 : 900);
+  if (reduced) press("term", true); else playTour();
 
   /* ---------- feature scenes ---------- */
   const $ = (id) => document.getElementById(id);
