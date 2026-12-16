@@ -241,13 +241,23 @@ fn focus_target_now(own_pid: i32) -> Option<FocusTarget> {
     Some(FocusTarget { pid, window })
 }
 
-/// Gives focus back once the slide out has ended.
-fn return_when_hidden(m: &mut Managed) -> Result<(), MacError> {
+/// The apps whose windows Airquake has sent away or is sending away.
+fn away_pids(apps: &[Managed]) -> Vec<i32> {
+    apps.iter()
+        .filter_map(|m| m.window.as_ref())
+        .filter(|w| matches!(w.kind(), PhaseKind::Hidden | PhaseKind::SlidingOut))
+        .map(QuakeWindow::pid)
+        .collect()
+}
+
+/// `away` from `away_pids`: activating one of those apps would unhide its window behind
+/// Airquake's back, so focus does not go back to them.
+fn return_when_hidden(m: &mut Managed, away: &[i32]) -> Result<(), MacError> {
     match m.window.as_ref().map(QuakeWindow::kind) {
         Some(PhaseKind::SlidingOut) => Ok(()),
         Some(PhaseKind::Hidden) | None => match m.returning.take() {
-            Some(target) => return_focus(&target),
-            None => Ok(()),
+            Some(target) if !away.contains(&target.pid) => return_focus(&target),
+            _ => Ok(()),
         },
         // shown again before the slide out ended, so focus stays
         Some(PhaseKind::Shown | PhaseKind::SlidingIn) => {
@@ -347,13 +357,13 @@ enum ActionError {
 
 /// Slides the window out and gives focus back to the window it came from. Returns a warning when
 /// the window's new place could not be saved, which does not stop the slide.
-fn hide_and_return(m: &mut Managed, config_path: &Path) -> Result<Option<String>, ActionError> {
+fn hide_and_return(m: &mut Managed, away: &[i32], config_path: &Path) -> Result<Option<String>, ActionError> {
     let warning = follow_window(m, config_path).err().map(|e| format!("could not keep the window's new place: {e}"));
     m.returning = m.return_to.take();
     if let Some(window) = &mut m.window {
         window.hide(&m.cfg)?;
     }
-    return_when_hidden(m)?;
+    return_when_hidden(m, away)?;
     Ok(warning)
 }
 
@@ -495,6 +505,7 @@ impl App {
         let taken = self.taken();
         let own_pid = self.own_pid;
         let front = frontmost_pid();
+        let away = away_pids(&self.apps);
         let m = &mut self.apps[index];
         if m.pending.is_some() {
             return Ok(());
@@ -530,7 +541,7 @@ impl App {
                     window.show(&m.cfg, screen, true)?;
                 }
             }
-            ToggleAction::Hide => warning = hide_and_return(m, &self.config_path)?,
+            ToggleAction::Hide => warning = hide_and_return(m, &away, &self.config_path)?,
             ToggleAction::Focus => {
                 // the window the user moved to while this one stayed shown is the one to go back to
                 if let Some(target) = focus_target_now(own_pid).filter(|t| t.pid != window.pid()) {
@@ -606,6 +617,7 @@ impl App {
 
     fn on_anim_frame(&mut self) {
         let now = Instant::now();
+        let away = away_pids(&self.apps);
         let mut problems = Vec::new();
         for m in &mut self.apps {
             let Some(window) = &mut m.window else { continue };
@@ -623,7 +635,7 @@ impl App {
             if let Err(e) = window.step(now) {
                 problems.push((m.cfg.name.clone(), e.to_string()));
             }
-            if let Err(e) = return_when_hidden(m) {
+            if let Err(e) = return_when_hidden(m, &away) {
                 problems.push((m.cfg.name.clone(), e.to_string()));
             }
         }
@@ -677,12 +689,13 @@ impl App {
     }
 
     fn on_dim_click(&mut self, window_number: isize) -> bool {
+        let away = away_pids(&self.apps);
         let Some(m) = self.apps.iter_mut().find(|m| m.window.as_ref().and_then(QuakeWindow::dim_window_number) == Some(window_number)) else {
             return false;
         };
         m.peeking = false;
         let name = m.cfg.name.clone();
-        match hide_and_return(m, &self.config_path) {
+        match hide_and_return(m, &away, &self.config_path) {
             Ok(Some(text)) => self.report(&name, &text),
             Ok(None) => {}
             Err(e) => self.report(&name, &e.to_string()),
