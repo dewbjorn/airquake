@@ -379,7 +379,7 @@ impl QuakeWindow {
             self.send_away()?;
         }
         let elapsed = now.saturating_duration_since(started).as_millis().min(u128::from(u32::MAX)) as u32;
-        let pos = slide.at(elapsed);
+        let pos = if showing { slide.at(elapsed) } else { slide.at_accelerating(elapsed) };
         let moved = match (&self.proxy, self.proxied) {
             (Some(proxy), true) => {
                 proxy.move_to(geometry::with_axis_pos(self.shown, self.edge, pos));

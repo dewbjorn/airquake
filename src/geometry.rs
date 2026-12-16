@@ -211,6 +211,11 @@ pub fn ease_out(t: f64) -> f64 {
     1.0 - (1.0 - t).powi(3)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
+pub fn ease_in(t: f64) -> f64 {
+    t.clamp(0.0, 1.0).powi(3)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slide {
     pub from: i32,
@@ -224,6 +229,17 @@ impl Slide {
             return self.to;
         }
         let t = ease_out(f64::from(elapsed_ms) / f64::from(self.duration_ms));
+        self.from + (f64::from(self.to - self.from) * t).round() as i32
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    /// Starts slow and leaves at full speed, for a slide that ends on screen: macOS keeps part
+    /// of a window there, and an ease out would crawl over that last part before it goes.
+    pub fn at_accelerating(&self, elapsed_ms: u32) -> i32 {
+        if self.finished(elapsed_ms) {
+            return self.to;
+        }
+        let t = ease_in(f64::from(elapsed_ms) / f64::from(self.duration_ms));
         self.from + (f64::from(self.to - self.from) * t).round() as i32
     }
 
@@ -315,6 +331,23 @@ mod tests {
         assert_eq!(ease_out(1.0), 1.0);
         assert_eq!(ease_out(0.5), 0.875);
         assert_eq!(ease_out(2.0), 1.0);
+    }
+
+    #[test]
+    fn ease_in_shape() {
+        assert_eq!(ease_in(0.0), 0.0);
+        assert_eq!(ease_in(1.0), 1.0);
+        assert_eq!(ease_in(0.5), 0.125);
+        assert_eq!(ease_in(-1.0), 0.0);
+    }
+
+    #[test]
+    fn accelerating_slide_positions() {
+        let slide = Slide { from: 0, to: 400, duration_ms: 100 };
+        assert_eq!(slide.at_accelerating(0), 0);
+        assert_eq!(slide.at_accelerating(50), 50);
+        assert_eq!(slide.at_accelerating(100), 400);
+        assert_eq!(slide.at_accelerating(500), 400);
     }
 
     #[test]
