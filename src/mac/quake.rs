@@ -63,6 +63,25 @@ pub fn slide_area(screen: &Screen, edge: Edge) -> Rect {
     }
 }
 
+// macOS stops a window about 32 px short of leaving the screen; a slide that aims further
+// stalls at that point until its time runs out
+const KEEP_ON_SCREEN: i32 = 40;
+
+/// Where the slide ends. A picture can leave the screen; a real window stops while still
+/// partly on it. From the top it rolls up instead, see `roll`.
+fn hidden_rect(shown: Rect, monitor: Rect, edge: Edge, proxied: bool) -> Rect {
+    let off = geometry::hidden_rect(shown, monitor, edge);
+    if proxied {
+        return off;
+    }
+    match edge {
+        Edge::Top => off,
+        Edge::Bottom => Rect { top: off.top - KEEP_ON_SCREEN, ..off },
+        Edge::Left => Rect { left: off.left + KEEP_ON_SCREEN, ..off },
+        Edge::Right => Rect { left: off.left - KEEP_ON_SCREEN, ..off },
+    }
+}
+
 /// Where the picture is visible: the screen below the menu bar, so a window from the top
 /// comes out from under it.
 fn proxy_clip(screen_monitor: Rect, work_top: i32) -> Rect {
@@ -202,7 +221,7 @@ impl QuakeWindow {
         self.shown = self.window.frame()?;
         self.settled = Some(self.shown);
         self.monitor = screen.monitor;
-        self.hidden = geometry::hidden_rect(self.shown, self.monitor, self.edge);
+        self.hidden = hidden_rect(self.shown, self.monitor, self.edge, self.proxied);
         self.current = geometry::axis_pos(self.shown, self.edge);
         if let Some(layer) = &self.dim {
             layer.cover(self.monitor, self.id)?;
@@ -263,9 +282,9 @@ impl QuakeWindow {
                 self.monitor = screen.monitor;
                 self.clip = proxy_clip(screen.monitor, screen.work.top);
                 self.shown = geometry::shown_rect(slide_area(&screen, cfg.slide_from), cfg.width_pct, cfg.height_pct, cfg.slide_from);
-                self.hidden = geometry::hidden_rect(self.shown, screen.monitor, self.edge);
-                self.current = geometry::axis_pos(self.hidden, self.edge);
                 self.proxied = cfg.smooth_slide && self.snapshot.is_some() && proxy::can_capture(false);
+                self.hidden = hidden_rect(self.shown, screen.monitor, self.edge, self.proxied);
+                self.current = geometry::axis_pos(self.hidden, self.edge);
                 if self.proxied {
                     // placed while away, so it comes back where the picture ends
                     self.window.set_size(self.shown.width, self.shown.height)?;
@@ -317,6 +336,7 @@ impl QuakeWindow {
                 self.handoff = None;
                 let image = if cfg.smooth_slide && proxy::can_capture(false) { proxy::capture(self.id) } else { None };
                 self.proxied = image.is_some();
+                self.hidden = hidden_rect(self.shown, self.monitor, self.edge, self.proxied);
                 if let Some(image) = image {
                     let at = geometry::with_axis_pos(self.shown, self.edge, self.current);
                     let clip = self.clip;
@@ -505,6 +525,25 @@ pub fn restore_all() -> Vec<MacError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_windows_stop_where_macos_keeps_them_on_screen() {
+        let monitor = Rect { left: 0, top: 0, width: 1440, height: 900 };
+        let shown = Rect { left: 100, top: 200, width: 800, height: 600 };
+        assert_eq!(hidden_rect(shown, monitor, Edge::Bottom, false), Rect { top: 860, ..shown });
+        assert_eq!(hidden_rect(shown, monitor, Edge::Left, false), Rect { left: -760, ..shown });
+        assert_eq!(hidden_rect(shown, monitor, Edge::Right, false), Rect { left: 1400, ..shown });
+        assert_eq!(hidden_rect(shown, monitor, Edge::Top, false), geometry::hidden_rect(shown, monitor, Edge::Top));
+    }
+
+    #[test]
+    fn pictures_leave_the_screen() {
+        let monitor = Rect { left: 0, top: 0, width: 1440, height: 900 };
+        let shown = Rect { left: 100, top: 200, width: 800, height: 600 };
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            assert_eq!(hidden_rect(shown, monitor, edge, true), geometry::hidden_rect(shown, monitor, edge));
+        }
+    }
 
     #[test]
     fn top_slides_start_below_the_menu_bar() {
