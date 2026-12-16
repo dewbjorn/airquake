@@ -92,6 +92,9 @@ struct Managed {
     window: Option<QuakeWindow>,
     pending: Option<PendingLaunch>,
     return_to: Option<FocusTarget>,
+    // given focus once the slide out ends: an app activated earlier comes to the front and
+    // covers the window while it slides
+    returning: Option<FocusTarget>,
     edge: EdgeDwell,
     // shown from the edge without focus; hides when the mouse leaves, until focus pins it
     peeking: bool,
@@ -238,6 +241,22 @@ fn focus_target_now(own_pid: i32) -> Option<FocusTarget> {
     Some(FocusTarget { pid, window })
 }
 
+/// Gives focus back once the slide out has ended.
+fn return_when_hidden(m: &mut Managed) -> Result<(), MacError> {
+    match m.window.as_ref().map(QuakeWindow::kind) {
+        Some(PhaseKind::SlidingOut) => Ok(()),
+        Some(PhaseKind::Hidden) | None => match m.returning.take() {
+            Some(target) => return_focus(&target),
+            None => Ok(()),
+        },
+        // shown again before the slide out ended, so focus stays
+        Some(PhaseKind::Shown | PhaseKind::SlidingIn) => {
+            m.returning = None;
+            Ok(())
+        }
+    }
+}
+
 fn return_focus(target: &FocusTarget) -> Result<(), MacError> {
     let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(target.pid) else {
         return Ok(());
@@ -330,12 +349,11 @@ enum ActionError {
 /// the window's new place could not be saved, which does not stop the slide.
 fn hide_and_return(m: &mut Managed, config_path: &Path) -> Result<Option<String>, ActionError> {
     let warning = follow_window(m, config_path).err().map(|e| format!("could not keep the window's new place: {e}"));
+    m.returning = m.return_to.take();
     if let Some(window) = &mut m.window {
         window.hide(&m.cfg)?;
     }
-    if let Some(target) = m.return_to.take() {
-        return_focus(&target)?;
-    }
+    return_when_hidden(m)?;
     Ok(warning)
 }
 
@@ -426,6 +444,7 @@ impl App {
                 window,
                 pending,
                 return_to: None,
+                returning: None,
                 edge: EdgeDwell::default(),
                 peeking: false,
                 leave: Leave::default(),
@@ -500,7 +519,8 @@ impl App {
         let mut warning = None;
         match action {
             ToggleAction::Show => {
-                m.return_to = focus_target_now(own_pid).filter(|t| t.pid != window.pid());
+                // turned around mid slide out: focus never left, so the earlier target still holds
+                m.return_to = m.returning.take().or_else(|| focus_target_now(own_pid).filter(|t| t.pid != window.pid()));
                 let (screen, missing) = screen_for(m.cfg.monitor, front)?;
                 warning = missing;
                 if let Some(window) = &mut m.window {
@@ -598,6 +618,9 @@ impl App {
                 continue;
             }
             if let Err(e) = window.step(now) {
+                problems.push((m.cfg.name.clone(), e.to_string()));
+            }
+            if let Err(e) = return_when_hidden(m) {
                 problems.push((m.cfg.name.clone(), e.to_string()));
             }
         }
