@@ -269,6 +269,13 @@ fn return_when_hidden(m: &mut Managed, away: &[i32]) -> Result<(), MacError> {
     }
 }
 
+fn front_is_full_screen(front: i32) -> Result<bool, MacError> {
+    if front == 0 {
+        return Ok(false);
+    }
+    Ok(Element::application(front).focused_window()?.map(|w| w.is_full_screen()).transpose()?.unwrap_or(false))
+}
+
 fn return_focus(target: &FocusTarget) -> Result<(), MacError> {
     let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(target.pid) else {
         return Ok(());
@@ -761,8 +768,11 @@ impl App {
         let all = screens::screens()?;
         let monitors: Vec<Rect> = all.iter().map(|s| s.monitor).collect();
         let front = frontmost_pid();
-        let full_screen = front != 0
-            && Element::application(front).focused_window()?.map(|w| w.is_full_screen()).transpose()?.unwrap_or(false);
+        let full_screen = match front_is_full_screen(front) {
+            // a busy app does not answer in time; the next poll asks again
+            Err(MacError::Ax { code: finder::CANNOT_COMPLETE, .. }) => return Ok(Vec::new()),
+            other => other?,
+        };
         let blocked = screens::mouse_button_down() || full_screen;
         let mut due = Vec::new();
         for (index, m) in self.apps.iter_mut().enumerate() {

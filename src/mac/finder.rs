@@ -12,7 +12,7 @@ use super::ax::Element;
 use super::MacError;
 use crate::config::same_path;
 
-const CANNOT_COMPLETE: i32 = objc2_application_services::AXError::CannotComplete.0;
+pub const CANNOT_COMPLETE: i32 = objc2_application_services::AXError::CannotComplete.0;
 
 pub struct PendingLaunch {
     pub exe: PathBuf,
