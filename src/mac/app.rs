@@ -548,6 +548,7 @@ impl App {
                     m.return_to = Some(target);
                 }
                 window.focus()?;
+                window.lift_dim()?;
             }
         }
         if let Some(text) = warning {
@@ -662,6 +663,9 @@ impl App {
             // focus can come back by a click as well as by the hotkey; either way the app it came
             // from is the one to return to
             if front == window.pid() {
+                if let Err(e) = window.lift_dim() {
+                    problems.push((m.cfg.name.clone(), e.to_string()));
+                }
                 m.peeking = false;
                 if previous != window.pid() && previous != 0 && previous != own_pid {
                     m.return_to = Some(FocusTarget { pid: previous, window: None });

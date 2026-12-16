@@ -229,6 +229,19 @@ impl QuakeWindow {
         Ok(())
     }
 
+    /// Puts the dim layer just below the window again after it came to the front, so it dims
+    /// other shown windows, which may have their own dim layer lower down.
+    pub fn lift_dim(&self) -> Result<(), MacError> {
+        // a window still sliding in may be away, and nothing can be ordered below it then
+        if !matches!(self.phase, Phase::Shown) {
+            return Ok(());
+        }
+        match &self.dim {
+            Some(layer) => layer.cover(self.monitor, self.id),
+            None => Ok(()),
+        }
+    }
+
     /// Notices a hidden window that came back another way, such as a window switcher unhiding its
     /// app, and takes where it is now as its shown place, so the next toggle hides it.
     pub fn notice_brought_back(&mut self) -> Result<(), MacError> {
