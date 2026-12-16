@@ -244,6 +244,11 @@ impl QuakeWindow {
             self.window.set_minimized(true)?;
             self.away = Some(Away::Minimized);
         }
+        // a window rolled up under the menu bar would stay that small in window switchers such as
+        // AltTab; a hidden app takes the size unseen, and `show` rolls it up again
+        if self.edge == Edge::Top && self.shown.width > 0 {
+            self.window.set_size(self.shown.width, self.shown.height)?;
+        }
         Ok(())
     }
 
