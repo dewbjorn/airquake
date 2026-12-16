@@ -514,6 +514,9 @@ impl App {
                 }
             }
         }
+        if let Some(window) = &mut m.window {
+            window.notice_brought_back()?;
+        }
         let Some(window) = &m.window else { return Ok(()) };
         let action = quake::toggle_action(window.kind(), App::is_focused(window));
         let mut warning = None;
@@ -634,6 +637,11 @@ impl App {
         let own_pid = self.own_pid;
         let mut problems = Vec::new();
         for m in &mut self.apps {
+            if let Some(window) = m.window.as_mut().filter(|w| w.pid() == front) {
+                if let Err(e) = window.notice_brought_back() {
+                    problems.push((m.cfg.name.clone(), e.to_string()));
+                }
+            }
             let Some(window) = &m.window else { continue };
             let visible = matches!(window.kind(), PhaseKind::Shown | PhaseKind::SlidingIn);
             if !visible {

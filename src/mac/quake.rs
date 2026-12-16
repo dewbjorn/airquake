@@ -229,6 +229,24 @@ impl QuakeWindow {
         Ok(())
     }
 
+    /// Notices a hidden window that came back another way, such as a window switcher unhiding its
+    /// app, and takes where it is now as its shown place, so the next toggle hides it.
+    pub fn notice_brought_back(&mut self) -> Result<(), MacError> {
+        if !matches!(self.phase, Phase::Hidden) || self.away.is_none() {
+            return Ok(());
+        }
+        if self.app.is_hidden()? || self.window.is_minimized()? {
+            return Ok(());
+        }
+        self.away = None;
+        self.phase = Phase::Shown;
+        self.shown = self.window.frame()?;
+        self.settled = Some(self.shown);
+        self.hidden = hidden_rect(self.shown, self.monitor, self.edge, false);
+        self.current = geometry::axis_pos(self.shown, self.edge);
+        Ok(())
+    }
+
     /// Leaves the screen the way that keeps the app's other windows where they are.
     fn send_away(&mut self) -> Result<(), MacError> {
         let others = Element::application(self.pid)
