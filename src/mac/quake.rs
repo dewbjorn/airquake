@@ -242,6 +242,22 @@ impl QuakeWindow {
         }
     }
 
+    /// Moves the dim layer to the monitor a shown window was dragged to.
+    pub fn follow_with_dim(&mut self, screens: &[Screen]) -> Result<(), MacError> {
+        if !matches!(self.phase, Phase::Shown) {
+            return Ok(());
+        }
+        let Some(layer) = &self.dim else { return Ok(()) };
+        let Some(screen) = geometry::screen_for_rect(self.window.frame()?, screens) else {
+            return Ok(());
+        };
+        if screen.monitor != self.monitor {
+            self.monitor = screen.monitor;
+            layer.cover(self.monitor, self.id)?;
+        }
+        Ok(())
+    }
+
     /// Notices a hidden window that came back another way, such as a window switcher unhiding its
     /// app, and takes where it is now as its shown place, so the next toggle hides it.
     pub fn notice_brought_back(&mut self) -> Result<(), MacError> {

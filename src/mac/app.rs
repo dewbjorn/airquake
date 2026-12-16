@@ -116,6 +116,7 @@ struct App {
     last_front: i32,
     own_pid: i32,
     edge_failure: FailureLatch,
+    dim_failure: FailureLatch,
     next_poll: Instant,
     next_launch_poll: Instant,
     quit: bool,
@@ -154,6 +155,7 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
         last_front: frontmost_pid(),
         own_pid: std::process::id() as i32,
         edge_failure: FailureLatch::default(),
+        dim_failure: FailureLatch::default(),
         next_poll: Instant::now(),
         next_launch_poll: Instant::now(),
         quit: false,
@@ -413,10 +415,34 @@ impl App {
             if front != self.last_front {
                 self.on_foreground(front);
             }
+            self.move_dims();
             if self.apps.iter().any(|m| m.cfg.show_at_edge) {
                 self.on_edge_poll(now);
             }
         }
+    }
+
+    fn move_dims(&mut self) {
+        match self.try_move_dims() {
+            Ok(()) => self.dim_failure.clear(),
+            Err(e) => {
+                let text = e.to_string();
+                if self.dim_failure.fail(&text) {
+                    self.report("dim", &text);
+                }
+            }
+        }
+    }
+
+    /// Moves each dim layer to the monitor its shown window was dragged to.
+    fn try_move_dims(&mut self) -> Result<(), MacError> {
+        let all = screens::screens()?;
+        for m in &mut self.apps {
+            if let Some(window) = &mut m.window {
+                window.follow_with_dim(&all)?;
+            }
+        }
+        Ok(())
     }
 
     fn apply(&mut self, cfg: Config) {
