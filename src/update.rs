@@ -81,6 +81,8 @@ pub enum UpdateError {
     NoExe(Version),
     #[error("the download of {0} does not match its checksum, so it was thrown away")]
     Checksum(Version),
+    #[error("{0} can't be saved next to the exe. Move Airquake to a folder you can write to, or turn off Update automatically. {1}")]
+    Folder(Version, io::Error),
     #[error("the downloaded {0} was changed on disk, so it was deleted and not installed")]
     Changed(Version),
     #[error("cannot read {}: {source}", .path.display())]
@@ -118,6 +120,8 @@ struct State {
     staged: Option<Staged>,
     /// The version that could not be started here. Only a newer one is tried after it.
     failed: Option<Version>,
+    /// The version already reported as impossible to save next to the exe.
+    unwritable: Option<Version>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,13 +167,21 @@ impl Updater {
         if self.read_state()?.staged.as_ref() == Some(&wanted) && self.staged_sha256()?.as_ref() == Some(&wanted.sha256) {
             return Ok(Some(latest));
         }
-        let bytes = fetch(url)?;
-        if sha256(&bytes) != wanted.sha256 {
-            return Err(UpdateError::Checksum(latest));
-        }
         // written under another name first, so a crash halfway never leaves half an exe to apply
         let partial = with_suffix(&self.exe, ".partial");
-        write_synced(&partial, &bytes).map_err(|source| UpdateError::Write { path: partial.clone(), source })?;
+        // tried before the download, which would be for nothing in a read-only folder
+        if let Err(source) = fs::File::create(&partial) {
+            let state = self.read_state()?;
+            if state.unwritable == Some(latest) {
+                return Ok(None);
+            }
+            self.write_state(&State { unwritable: Some(latest), ..state })?;
+            return Err(UpdateError::Folder(latest, source));
+        }
+        if let Err(e) = download(&fetch, url, &wanted, &partial) {
+            remove_if_there(&partial)?;
+            return Err(e);
+        }
         // forgotten before the file changes, so a crash in between doesn't look like tampering
         self.discard_staged()?;
         let path = self.staged_path();
@@ -249,6 +261,14 @@ impl Updater {
     fn old_path(&self) -> PathBuf {
         with_suffix(&self.exe, REPLACED_SUFFIX)
     }
+}
+
+fn download(fetch: impl Fn(&str) -> Result<Vec<u8>, FetchError>, url: &str, wanted: &Staged, to: &Path) -> Result<(), UpdateError> {
+    let bytes = fetch(url)?;
+    if sha256(&bytes) != wanted.sha256 {
+        return Err(UpdateError::Checksum(wanted.version));
+    }
+    write_synced(to, &bytes).map_err(|source| UpdateError::Write { path: to.to_owned(), source })
 }
 
 fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>, UpdateError> {
@@ -417,11 +437,16 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_cannot_be_written_is_a_lasting_error() {
+    fn a_folder_that_cannot_be_written_is_reported_once_and_nothing_is_downloaded() {
         let folder = Folder::new("read-only");
         fs::remove_dir_all(&folder.dir).unwrap();
-        let error = check_with(&folder, &good_release()).0.unwrap_err();
-        assert!(matches!(error, UpdateError::Write { .. }) && !error.is_temporary());
+        let (result, urls) = check_with(&folder, &good_release());
+        let error = result.unwrap_err();
+        assert!(matches!(error, UpdateError::Folder(..)) && !error.is_temporary());
+        assert_eq!(urls, [LATEST_RELEASE]);
+        let (result, urls) = check_with(&folder, &good_release());
+        assert_eq!(result.unwrap(), None);
+        assert_eq!(urls, [LATEST_RELEASE]);
     }
 
     #[test]
