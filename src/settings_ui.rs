@@ -431,13 +431,14 @@ impl SettingsApp {
 
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
         let expected = autostart::run_command(&self.exe);
+        // on its own line, because a long path would run underneath the Save button
+        if let Some(other) = self.autostart_value.as_deref().filter(|v| *v != expected) {
+            ui.colored_label(theme::WARN, format!("Start with Windows points to {other}"));
+        }
         ui.horizontal(|ui| {
             let mut enabled = self.autostart_value.as_deref() == Some(expected.as_str());
             if ui.checkbox(&mut enabled, "Start with Windows").changed() {
                 self.set_autostart(enabled, &expected);
-            }
-            if let Some(other) = self.autostart_value.as_deref().filter(|v| *v != expected) {
-                ui.colored_label(theme::WARN, format!("Start with Windows points to {other}"));
             }
             ui.checkbox(&mut self.config.auto_update, "Update automatically");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
