@@ -44,7 +44,7 @@ New-Item -ItemType Directory -Path $dir | Out-Null
 $config = Join-Path $dir 'config.json'
 # Windows PowerShell writes a UTF-8 BOM here, which also exercises BOM handling
 @'
-{ "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
+{ "auto_update": false, "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
   "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150,
   "hide_on_focus_loss": false } ] }
 '@ | Set-Content -Path $config -Encoding UTF8
@@ -61,7 +61,7 @@ function Has-Region([IntPtr]$hwnd) {
 }
 function Write-Config([string]$edge, [string]$monitor = '"mouse"', [string]$hideTitleBar = 'false', [int]$dim = 0, [string]$atEdge = 'false', [string]$hideOnFocusLoss = 'false') {
     @"
-{ "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
+{ "auto_update": false, "apps": [ { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe",
   "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150,
   "hide_on_focus_loss": $hideOnFocusLoss, "slide_from": "$edge", "monitor": $monitor, "hide_title_bar": $hideTitleBar,
   "dim_pct": $dim, "show_at_edge": $atEdge } ] }
@@ -532,7 +532,7 @@ try {
     for ($i = 0; $i -lt 2 -and [W]::IsWindowVisible($hwnd); $i++) { Press-Hotkey; Start-Sleep -Milliseconds 800 }
     $mapsSince = Get-Date
     @"
-{ "apps": [
+{ "auto_update": false, "apps": [
   { "name": "System Information", "exe": "C:\\Windows\\System32\\msinfo32.exe", "hotkey": "Ctrl+Alt+F10", "width_pct": 50, "height_pct": 50, "animation_ms": 150, "hide_on_focus_loss": false },
   { "name": "Map one", "exe": "C:\\Windows\\System32\\charmap.exe", "hotkey": "Ctrl+Alt+F8", "width_pct": 40, "height_pct": 50, "animation_ms": 150, "hide_on_focus_loss": false, "slide_from": "left" },
   { "name": "Map two", "exe": "C:\\Windows\\System32\\charmap.exe", "hotkey": "Ctrl+Alt+F9", "width_pct": 40, "height_pct": 50, "animation_ms": 150, "hide_on_focus_loss": false, "slide_from": "right" } ] }

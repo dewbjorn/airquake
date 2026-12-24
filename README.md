@@ -20,6 +20,7 @@ Airquake turns any Windows program into a drop-down window, like the console in 
 - Optionally hides when you click elsewhere, stays on top, stays out of the taskbar, and hides the title bar.
 - Can dim the rest of the screen while the window is shown. Clicking the dimmed area hides the window.
 - Configured in a settings window. Can start with Windows.
+- Updates itself from the GitHub releases, unless you turn that off.
 
 It works with ordinary Win32 apps, Windows Terminal and Electron apps.
 
@@ -30,6 +31,8 @@ It works with ordinary Win32 apps, Windows Terminal and Electron apps.
 3. Click **Add** and pick a program. Click **Record** and press the hotkey you want, or type one like `Ctrl+Alt+Backquote`. Then click **Save**.
 
 Airquake runs in the system tray. Run the exe again any time to get back to the settings.
+
+Airquake looks for a new release once a day and downloads it in the background. The new version is used the next time Airquake starts, or right away when you pick **Restart to update** in the tray menu. The exe keeps its file name, so `airquake-v0.4.3.exe` can hold a newer version. To turn updates off, clear **Update automatically** in the settings and click **Save**. Versions up to 0.4.3 can't update themselves, so download the next one by hand.
 
 > [!NOTE]
 > The exe isn't signed yet, so Windows SmartScreen may warn you the first time you run it.

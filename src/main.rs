@@ -8,6 +8,7 @@ mod edge_trigger;
 mod focus_watch;
 mod geometry;
 mod hotkey;
+mod http;
 mod ipc;
 mod quake_window;
 mod recorder;
@@ -15,6 +16,7 @@ mod settings_theme;
 mod settings_ui;
 mod shell_worker;
 mod tray;
+mod update;
 mod win;
 mod window_finder;
 

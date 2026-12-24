@@ -439,6 +439,7 @@ impl SettingsApp {
             if let Some(other) = self.autostart_value.as_deref().filter(|v| *v != expected) {
                 ui.colored_label(theme::WARN, format!("Start with Windows points to {other}"));
             }
+            ui.checkbox(&mut self.config.auto_update, "Update automatically");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(theme::primary_button("Save").min_size(egui::vec2(96.0, 30.0))).clicked() {
                     self.save();
@@ -521,6 +522,9 @@ fn merge_external(local: &Config, base: &Config, disk: &Config) -> Config {
         }
     };
     let mut merged = local.clone();
+    if local.auto_update == base.auto_update {
+        merged.auto_update = disk.auto_update;
+    }
     for app in &mut merged.apps {
         let Some(before) = by_name(base, &app.name).or_else(|| by_program(base, &app.exe)) else { continue };
         let Some(after) = by_name(disk, &before.name) else { continue };
@@ -641,14 +645,14 @@ mod tests {
 
     #[test]
     fn merge_without_unsaved_edits_takes_the_file() {
-        let base = Config { apps: vec![app("A", r"C:\a.exe")] };
-        let disk = Config { apps: vec![app("Renamed", r"C:\a.exe"), app("B", r"C:\b.exe")] };
+        let base = Config { apps: vec![app("A", r"C:\a.exe")], ..Config::default() };
+        let disk = Config { apps: vec![app("Renamed", r"C:\a.exe"), app("B", r"C:\b.exe")], ..Config::default() };
         assert_eq!(merge_external(&base, &base, &disk), disk);
     }
 
     #[test]
     fn merge_keeps_unsaved_edits_and_takes_size_and_monitor_from_the_file() {
-        let base = Config { apps: vec![app("A", r"C:\a.exe"), app("B", r"C:\b.exe")] };
+        let base = Config { apps: vec![app("A", r"C:\a.exe"), app("B", r"C:\b.exe")], ..Config::default() };
         let mut local = base.clone();
         local.apps[0].name = "Edited".into();
         local.apps[1].width_pct = 70;
@@ -662,8 +666,19 @@ mod tests {
     }
 
     #[test]
+    fn merge_takes_the_update_setting_from_the_file_unless_edited_here() {
+        let base = Config { apps: vec![app("A", r"C:\a.exe")], ..Config::default() };
+        let disk = Config { auto_update: false, ..base.clone() };
+        let mut local = base.clone();
+        local.apps[0].width_pct = 70;
+        assert!(!merge_external(&local, &base, &disk).auto_update);
+        let edited = Config { auto_update: false, ..base.clone() };
+        assert!(!merge_external(&edited, &base, &base).auto_update);
+    }
+
+    #[test]
     fn merge_tells_apart_two_entries_for_one_program() {
-        let base = Config { apps: vec![app("Tmux", r"C:\term.exe"), app("SSH", r"C:\term.exe")] };
+        let base = Config { apps: vec![app("Tmux", r"C:\term.exe"), app("SSH", r"C:\term.exe")], ..Config::default() };
         let mut local = base.clone();
         local.apps[0].hotkey = "Ctrl+T".into();
         let mut disk = base.clone();
@@ -675,8 +690,8 @@ mod tests {
 
     #[test]
     fn merge_matches_apps_by_program_not_position() {
-        let base = Config { apps: vec![app("A", r"C:\a.exe"), app("B", r"C:\b.exe")] };
-        let local = Config { apps: vec![app("B", r"C:\b.exe")] };
+        let base = Config { apps: vec![app("A", r"C:\a.exe"), app("B", r"C:\b.exe")], ..Config::default() };
+        let local = Config { apps: vec![app("B", r"C:\b.exe")], ..Config::default() };
         let mut disk = base.clone();
         disk.apps[1].height_pct = 75;
         assert_eq!(merge_external(&local, &base, &disk).apps[0].height_pct, 75);
@@ -692,7 +707,7 @@ mod tests {
     fn normalize_hotkeys_rewrites_to_canonical_names() {
         let mut app = AppConfig::template();
         app.hotkey = "alt + ctrl + `".into();
-        let mut config = Config { apps: vec![app] };
+        let mut config = Config { apps: vec![app], ..Config::default() };
         normalize_hotkeys(&mut config);
         assert_eq!(config.apps[0].hotkey, "Ctrl+Alt+Backquote");
     }

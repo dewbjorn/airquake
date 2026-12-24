@@ -2,6 +2,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
@@ -24,10 +25,12 @@ use crate::edge_trigger::{EdgeDwell, FailureLatch, Leave};
 use crate::geometry::{self, Rect, Screen};
 use crate::focus_watch::{self, FocusError, FocusHook, LocationHook, MoveSizeHook};
 use crate::hotkey::{self, Hotkey};
+use crate::http;
 use crate::ipc::{self, IpcError};
 use crate::quake_window::{self, PhaseKind, QuakeError, QuakeWindow, ToggleAction};
 use crate::shell_worker::ShellWorker;
 use crate::tray::{MenuCommand, Tray};
+use crate::update::{self, UpdateError, Version};
 use crate::win;
 use crate::window_finder::{self, FindError, PendingLaunch};
 
@@ -35,9 +38,15 @@ const ANIM_TIMER: usize = 1;
 const LAUNCH_TIMER: usize = 2;
 const EDGE_TIMER: usize = 3;
 const SETTLE_TIMER: usize = 4;
+const UPDATE_TIMER: usize = 5;
 // tools that animate a move call SetWindowPos every frame, so wait until the window stops
 const SETTLE_MS: u32 = 30;
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
+// right after login the network is often not up yet
+const FIRST_UPDATE_TICK_MS: u32 = 30_000;
+// a check that found no connection is tried again at the next tick, any other after a day
+const UPDATE_TICK_MS: u32 = 60 * 60 * 1000;
+const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -51,6 +60,12 @@ pub enum AppError {
     Focus(#[from] FocusError),
     #[error("Windows error: {0}")]
     Win(#[from] windows::core::Error),
+    #[error("cannot find the Airquake exe: {0}")]
+    Exe(std::io::Error),
+    #[error("cannot start Airquake again: {0}")]
+    Relaunch(std::io::Error),
+    #[error(transparent)]
+    Update(#[from] UpdateError),
 }
 
 #[derive(Debug, Error)]
@@ -102,6 +117,34 @@ struct App {
     last_foreground: HWND,
     edge_timer: bool,
     edge_failure: FailureLatch,
+    updates: Updates,
+}
+
+type Checked = Result<Option<Version>, UpdateError>;
+
+struct Updates {
+    exe: PathBuf,
+    enabled: bool,
+    checking: bool,
+    last_check: Option<Instant>,
+    ready: Option<Version>,
+    restart: bool,
+    results: (Sender<Checked>, Receiver<Checked>),
+}
+
+impl Updates {
+    fn new(exe: PathBuf) -> Updates {
+        Updates { exe, enabled: false, checking: false, last_check: None, ready: None, restart: false, results: channel() }
+    }
+
+    fn due(&self) -> bool {
+        self.enabled && !self.checking && self.last_check.is_none_or(|at| at.elapsed() >= UPDATE_INTERVAL)
+    }
+
+    /// The version to offer in the tray menu.
+    fn offered(&self) -> Option<Version> {
+        self.ready.filter(|_| self.enabled)
+    }
 }
 
 struct SingleInstance(HANDLE);
@@ -131,12 +174,48 @@ pub enum Startup {
     Background,
 }
 
+enum Ended {
+    Exit,
+    // the exe on disk is a new version now
+    Updated,
+    // the next start applies the downloaded version
+    Restart,
+}
+
 pub fn run(startup: Startup) -> Result<(), AppError> {
+    // read before an update renames the running exe
+    let exe = std::env::current_exe().map_err(AppError::Exe)?;
+    // the single instance lock is released when this returns, so the new process can take it
+    match run_instance(startup, &exe)? {
+        Ended::Exit => Ok(()),
+        Ended::Restart => relaunch(&exe, Startup::Background).map_err(AppError::Relaunch),
+        Ended::Updated => match relaunch(&exe, startup) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                update::roll_back(&exe)?;
+                Err(AppError::Relaunch(e))
+            }
+        },
+    }
+}
+
+fn relaunch(exe: &Path, startup: Startup) -> std::io::Result<()> {
+    let mut command = Command::new(exe);
+    if startup == Startup::Background {
+        command.arg("--background");
+    }
+    let child = command.spawn()?;
+    // so the settings window can open in front; fails when this process may not take the foreground
+    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+    Ok(())
+}
+
+fn run_instance(startup: Startup, exe: &Path) -> Result<Ended, AppError> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
     let _instance = match SingleInstance::acquire() {
         Err(AppError::AlreadyRunning) if startup == Startup::OpenSettings => {
             return match ipc::post_open_settings() {
-                Ok(()) => Ok(()),
+                Ok(()) => Ok(Ended::Exit),
                 // the other instance holds the mutex but has not created its window yet
                 Err(IpcError::NotRunning) => Err(AppError::AlreadyRunning),
                 Err(IpcError::Win(e)) => Err(e.into()),
@@ -147,6 +226,10 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let config_path = config::config_path()?;
     let cfg = config::load(&config_path)?;
+    let applied = if cfg.auto_update { update::apply_staged(exe, Version::current()) } else { Ok(false) };
+    if matches!(applied, Ok(true)) {
+        return Ok(Ended::Updated);
+    }
     let hwnd = create_main_window()?;
     crate::dim::register(hwnd)?;
     let tray = Tray::add(hwnd)?;
@@ -156,14 +239,18 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     let _location = LocationHook::install(hwnd)?;
     install_panic_hook();
     let last_foreground = unsafe { GetForegroundWindow() };
-    let mut app = App { hwnd, config_path, tray, shell, apps: Vec::new(), settings: None, last_foreground, edge_timer: false, edge_failure: FailureLatch::default() };
+    let mut app = App { hwnd, config_path, tray, shell, apps: Vec::new(), settings: None, last_foreground, edge_timer: false, edge_failure: FailureLatch::default(), updates: Updates::new(exe.to_owned()) };
     app.apply(cfg);
+    if let Err(e) = applied {
+        app.report("update", &e.to_string());
+    }
+    start_timer(hwnd, UPDATE_TIMER, FIRST_UPDATE_TICK_MS)?;
     if startup == Startup::OpenSettings {
         app.on_open_settings();
     }
     let result = message_loop(&mut app);
     app.shutdown();
-    result
+    result.map(|()| if app.updates.restart { Ended::Restart } else { Ended::Exit })
 }
 
 fn create_main_window() -> windows::core::Result<HWND> {
@@ -230,6 +317,8 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::LaunchTimer => app.on_launch_timer(),
             Event::EdgeTimer => app.on_edge_timer(),
             Event::SettleTimer => app.on_settle_timer(),
+            Event::UpdateTimer => app.on_update_timer(),
+            Event::UpdateChecked => app.on_update_checked(),
             Event::Reload => app.reload(),
             Event::Foreground(hwnd) => app.on_foreground(hwnd),
             Event::Tray(lparam) => app.on_tray(lparam),
@@ -255,6 +344,8 @@ enum Event {
     LaunchTimer,
     EdgeTimer,
     SettleTimer,
+    UpdateTimer,
+    UpdateChecked,
     Reload,
     Foreground(HWND),
     Tray(LPARAM),
@@ -277,6 +368,8 @@ fn route(msg: &MSG, main: HWND) -> Event {
         WM_TIMER if msg.wParam.0 == LAUNCH_TIMER => Event::LaunchTimer,
         WM_TIMER if msg.wParam.0 == EDGE_TIMER => Event::EdgeTimer,
         WM_TIMER if msg.wParam.0 == SETTLE_TIMER => Event::SettleTimer,
+        WM_TIMER if msg.wParam.0 == UPDATE_TIMER => Event::UpdateTimer,
+        ipc::WM_APP_UPDATE_CHECKED => Event::UpdateChecked,
         ipc::WM_APP_RELOAD => Event::Reload,
         ipc::WM_APP_FOREGROUND => Event::Foreground(HWND(msg.lParam.0 as *mut c_void)),
         ipc::WM_APP_TRAY => Event::Tray(msg.lParam),
@@ -372,6 +465,7 @@ impl App {
     }
 
     fn apply(&mut self, cfg: Config) {
+        self.updates.enabled = cfg.auto_update;
         let mut old = std::mem::take(&mut self.apps);
         for (index, m) in old.iter().enumerate() {
             if m.registered {
@@ -828,13 +922,60 @@ impl App {
         if event != WM_LBUTTONUP && event != WM_RBUTTONUP {
             return;
         }
-        match self.tray.show_menu() {
+        match self.tray.show_menu(self.updates.offered()) {
             Ok(Some(MenuCommand::Settings)) => self.on_open_settings(),
             Ok(Some(MenuCommand::ShowAll)) => self.show_all(),
             Ok(Some(MenuCommand::Reload)) => self.reload(),
+            Ok(Some(MenuCommand::Update)) => {
+                self.updates.restart = true;
+                unsafe { PostQuitMessage(0) }
+            }
             Ok(Some(MenuCommand::Exit)) => unsafe { PostQuitMessage(0) },
             Ok(None) => {}
             Err(e) => self.report("tray", &e.to_string()),
+        }
+    }
+
+    fn on_update_timer(&mut self) {
+        if let Err(e) = start_timer(self.hwnd, UPDATE_TIMER, UPDATE_TICK_MS) {
+            self.report("update", &e.to_string());
+        }
+        // an open tray menu swallows posted messages, so a result may still be waiting here
+        self.on_update_checked();
+        // by the first tick the version that was replaced has long exited
+        if let Err(e) = update::remove_old(&self.updates.exe) {
+            self.report("update", &e.to_string());
+        }
+        if !self.updates.due() {
+            return;
+        }
+        self.updates.checking = true;
+        let (exe, results, hwnd) = (self.updates.exe.clone(), self.updates.results.0.clone(), self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            let checked = update::check(&exe, Version::current(), http::get);
+            // both fail only when Airquake exited during the download
+            let _ = results.send(checked);
+            let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), ipc::WM_APP_UPDATE_CHECKED, WPARAM(0), LPARAM(0)) };
+        });
+    }
+
+    fn on_update_checked(&mut self) {
+        let Ok(checked) = self.updates.results.1.try_recv() else { return };
+        self.updates.checking = false;
+        if matches!(&checked, Err(e) if e.is_temporary()) {
+            return;
+        }
+        self.updates.last_check = Some(Instant::now());
+        match checked {
+            Ok(Some(version)) if self.updates.ready != Some(version) => {
+                self.updates.ready = Some(version);
+                if self.updates.enabled {
+                    let text = "It is used the next time Airquake starts. To use it now, pick Restart to update in the tray menu.";
+                    self.shell.info(&format!("Airquake {version} is ready"), text);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => self.report("update", &e.to_string()),
         }
     }
 
@@ -971,6 +1112,27 @@ mod tests {
         assert_eq!(route(&msg(main, WM_TIMER, SETTLE_TIMER), main), Event::SettleTimer);
         let moved = MSG { lParam: LPARAM(42), ..msg(main, ipc::WM_APP_LOCATION, 0) };
         assert_eq!(route(&moved, main), Event::Location(HWND(42 as *mut c_void)));
+    }
+
+    #[test]
+    fn update_messages_are_routed() {
+        let main = HWND(1 as *mut c_void);
+        assert_eq!(route(&msg(main, WM_TIMER, UPDATE_TIMER), main), Event::UpdateTimer);
+        assert_eq!(route(&msg(main, ipc::WM_APP_UPDATE_CHECKED, 0), main), Event::UpdateChecked);
+    }
+
+    #[test]
+    fn updates_are_checked_once_a_day_and_offered_only_while_enabled() {
+        let mut updates = Updates::new(PathBuf::from("airquake.exe"));
+        updates.ready = Some(Version::current());
+        assert!(!updates.due() && updates.offered().is_none());
+        updates.enabled = true;
+        assert!(updates.due() && updates.offered().is_some());
+        updates.checking = true;
+        assert!(!updates.due());
+        updates.checking = false;
+        updates.last_check = Some(Instant::now());
+        assert!(!updates.due());
     }
 
     #[test]

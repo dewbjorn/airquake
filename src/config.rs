@@ -120,10 +120,18 @@ impl AppConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default = "yes")]
+    pub auto_update: bool,
     pub apps: Vec<AppConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config { auto_update: true, apps: Vec::new() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,6 +334,13 @@ mod tests {
     }
 
     #[test]
+    fn updates_are_on_unless_turned_off() {
+        assert!(parse(MINIMAL).unwrap().auto_update);
+        assert!(Config::default().auto_update);
+        assert!(!parse(r#"{"auto_update":false,"apps":[]}"#).unwrap().auto_update);
+    }
+
+    #[test]
     fn dimming_turns_off_hiding_on_focus_loss() {
         let on = AppConfig { hide_on_focus_loss: true, ..AppConfig::template() };
         assert!(on.hides_on_focus_loss());
@@ -352,13 +367,13 @@ mod tests {
 
     #[test]
     fn validate_accepts_good_config() {
-        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", r"C:\b.exe", "Ctrl+B")] };
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", r"C:\b.exe", "Ctrl+B")], ..Config::default() };
         assert_eq!(validate(&config, all_exist), Ok(()));
     }
 
     #[test]
     fn validate_reports_missing_and_empty_exe() {
-        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", "", "Ctrl+B")] };
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A"), sample("B", "", "Ctrl+B")], ..Config::default() };
         let errors = validate(&config, |_| false).unwrap_err();
         assert_eq!(errors.len(), 2);
         assert_eq!((errors[0].app_index, errors[0].field), (0, "exe"));
@@ -368,7 +383,7 @@ mod tests {
 
     #[test]
     fn validate_catches_duplicate_hotkey_spelled_differently() {
-        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+Alt+A"), sample("B", r"C:\b.exe", "alt+ctrl+a")] };
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+Alt+A"), sample("B", r"C:\b.exe", "alt+ctrl+a")], ..Config::default() };
         let errors = validate(&config, all_exist).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!((errors[0].app_index, errors[0].field), (1, "hotkey"));
@@ -377,13 +392,13 @@ mod tests {
 
     #[test]
     fn validate_allows_one_program_twice() {
-        let config = Config { apps: vec![sample("Tmux", r"C:\a.exe", "Ctrl+A"), sample("SSH", "c:/A.EXE", "Ctrl+B")] };
+        let config = Config { apps: vec![sample("Tmux", r"C:\a.exe", "Ctrl+A"), sample("SSH", "c:/A.EXE", "Ctrl+B")], ..Config::default() };
         assert_eq!(validate(&config, all_exist), Ok(()));
     }
 
     #[test]
     fn validate_catches_duplicate_names() {
-        let config = Config { apps: vec![sample("Term", r"C:\a.exe", "Ctrl+A"), sample(" term ", r"C:\b.exe", "Ctrl+B")] };
+        let config = Config { apps: vec![sample("Term", r"C:\a.exe", "Ctrl+A"), sample(" term ", r"C:\b.exe", "Ctrl+B")], ..Config::default() };
         let errors = validate(&config, all_exist).unwrap_err();
         assert_eq!((errors[0].app_index, errors[0].field), (1, "name"));
         assert_eq!(errors[0].message, "another app is already named 'term'");
@@ -426,7 +441,7 @@ mod tests {
     fn disabled_apps_do_not_conflict() {
         let mut off = sample("B", r"C:\a.exe", "Ctrl+Alt+A");
         off.enabled = false;
-        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+Alt+A"), off] };
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+Alt+A"), off], ..Config::default() };
         assert_eq!(validate(&config, all_exist), Ok(()));
     }
 
@@ -434,7 +449,7 @@ mod tests {
     fn disabled_apps_still_need_valid_fields() {
         let mut off = sample("", r"C:\a.exe", "Nope");
         off.enabled = false;
-        let errors = validate(&Config { apps: vec![off] }, all_exist).unwrap_err();
+        let errors = validate(&Config { apps: vec![off], ..Config::default() }, all_exist).unwrap_err();
         let fields: Vec<&str> = errors.iter().map(|e| e.field).collect();
         assert_eq!(fields, ["name", "hotkey"]);
     }
@@ -446,7 +461,7 @@ mod tests {
         app.height_pct = 101;
         app.animation_ms = 1001;
         app.dim_pct = 81;
-        let errors = validate(&Config { apps: vec![app] }, all_exist).unwrap_err();
+        let errors = validate(&Config { apps: vec![app], ..Config::default() }, all_exist).unwrap_err();
         let fields: Vec<&str> = errors.iter().map(|e| e.field).collect();
         assert_eq!(fields, ["name", "hotkey", "width_pct", "height_pct", "animation_ms", "dim_pct"]);
     }
@@ -470,7 +485,7 @@ mod tests {
     fn save_then_read_round_trips() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("config.json");
-        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A")] };
+        let config = Config { apps: vec![sample("A", r"C:\a.exe", "Ctrl+A")], ..Config::default() };
         save(&path, &config).unwrap();
         assert_eq!(read_or_create(&path).unwrap(), config);
         fs::remove_dir_all(&dir).unwrap();
@@ -492,7 +507,7 @@ mod tests {
         off.enabled = false;
         let on = sample("On", r"C:\A.EXE", "Ctrl+B");
         let other = sample("Other", r"C:\a.exe", "Ctrl+C");
-        save(&path, &Config { apps: vec![off.clone(), on.clone(), other.clone()] }).unwrap();
+        save(&path, &Config { apps: vec![off.clone(), on.clone(), other.clone()], ..Config::default() }).unwrap();
         update_app(&path, "on", |app| app.monitor = Monitor::Number(2)).unwrap();
         let after = read(&path).unwrap();
         assert_eq!(after.apps[0], off);
@@ -505,7 +520,7 @@ mod tests {
     fn update_app_fails_when_the_app_is_gone() {
         let dir = temp_dir("update-missing");
         let path = dir.join("config.json");
-        save(&path, &Config { apps: vec![sample("B", r"C:\b.exe", "Ctrl+B")] }).unwrap();
+        save(&path, &Config { apps: vec![sample("B", r"C:\b.exe", "Ctrl+B")], ..Config::default() }).unwrap();
         let result = update_app(&path, "A", |app| app.height_pct = 80);
         assert!(matches!(result, Err(ConfigError::AppMissing { .. })));
         fs::remove_dir_all(&dir).unwrap();
@@ -515,7 +530,7 @@ mod tests {
     fn load_rejects_invalid_config() {
         let dir = temp_dir("invalid");
         let path = dir.join("config.json");
-        save(&path, &Config { apps: vec![sample("A", r"C:\does-not-exist.exe", "Ctrl+A")] }).unwrap();
+        save(&path, &Config { apps: vec![sample("A", r"C:\does-not-exist.exe", "Ctrl+A")], ..Config::default() }).unwrap();
         assert!(matches!(load(&path), Err(ConfigError::Invalid { .. })));
         fs::remove_dir_all(&dir).unwrap();
     }

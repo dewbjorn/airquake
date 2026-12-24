@@ -1,8 +1,8 @@
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_MESSAGE,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS, NOTIFY_ICON_MESSAGE,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -12,7 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::ipc;
-use crate::win::copy_wide;
+use crate::update::Version;
+use crate::win::{copy_wide, wide};
 
 const ICON_ID: u32 = 1;
 // matches the id in assets/airquake.rc
@@ -38,6 +39,7 @@ pub enum MenuCommand {
     Settings,
     ShowAll,
     Reload,
+    Update,
     Exit,
 }
 
@@ -48,6 +50,7 @@ impl MenuCommand {
             MenuCommand::ShowAll => 2,
             MenuCommand::Reload => 3,
             MenuCommand::Exit => 4,
+            MenuCommand::Update => 5,
         }
     }
 
@@ -57,6 +60,7 @@ impl MenuCommand {
             2 => Some(MenuCommand::ShowAll),
             3 => Some(MenuCommand::Reload),
             4 => Some(MenuCommand::Exit),
+            5 => Some(MenuCommand::Update),
             _ => None,
         }
     }
@@ -87,21 +91,26 @@ impl Tray {
         Toaster { hwnd: self.hwnd.0 as isize, icon: self.icon.0 as isize }
     }
 
-    pub fn show_menu(&self) -> windows::core::Result<Option<MenuCommand>> {
+    /// `update` is the downloaded version a restart would start, if there is one.
+    pub fn show_menu(&self, update: Option<Version>) -> windows::core::Result<Option<MenuCommand>> {
         unsafe {
             let menu = CreatePopupMenu()?;
-            let result = self.track_menu(menu);
+            let result = self.track_menu(menu, update);
             let destroy_result = DestroyMenu(menu);
             result.and_then(|picked| destroy_result.map(|()| picked))
         }
     }
 
-    unsafe fn track_menu(&self, menu: HMENU) -> windows::core::Result<Option<MenuCommand>> {
+    unsafe fn track_menu(&self, menu: HMENU, update: Option<Version>) -> windows::core::Result<Option<MenuCommand>> {
         unsafe {
             AppendMenuW(menu, MF_STRING, MenuCommand::Settings.id(), w!("Settings"))?;
             AppendMenuW(menu, MF_STRING, MenuCommand::ShowAll.id(), w!("Show all"))?;
             AppendMenuW(menu, MF_STRING, MenuCommand::Reload.id(), w!("Reload config"))?;
             AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
+            if let Some(version) = update {
+                let label = wide(&format!("Restart to update to {version}"));
+                AppendMenuW(menu, MF_STRING, MenuCommand::Update.id(), PCWSTR(label.as_ptr()))?;
+            }
             AppendMenuW(menu, MF_STRING, MenuCommand::Exit.id(), w!("Exit"))?;
             let mut point = POINT::default();
             GetCursorPos(&mut point)?;
@@ -136,9 +145,17 @@ impl Toaster {
     }
 
     pub fn error(self, title: &str, text: &str) -> windows::core::Result<()> {
+        self.balloon(NIIF_ERROR, title, text)
+    }
+
+    pub fn info(self, title: &str, text: &str) -> windows::core::Result<()> {
+        self.balloon(NIIF_INFO, title, text)
+    }
+
+    fn balloon(self, icon: NOTIFY_ICON_INFOTIP_FLAGS, title: &str, text: &str) -> windows::core::Result<()> {
         let mut data = self.data();
         data.uFlags = NIF_INFO;
-        data.dwInfoFlags = NIIF_ERROR;
+        data.dwInfoFlags = icon;
         copy_wide(&mut data.szInfoTitle, title);
         copy_wide(&mut data.szInfo, text);
         notify(NIM_MODIFY, &data)
@@ -188,7 +205,7 @@ mod tests {
 
     #[test]
     fn menu_ids_round_trip() {
-        for cmd in [MenuCommand::Settings, MenuCommand::ShowAll, MenuCommand::Reload, MenuCommand::Exit] {
+        for cmd in [MenuCommand::Settings, MenuCommand::ShowAll, MenuCommand::Reload, MenuCommand::Update, MenuCommand::Exit] {
             assert_eq!(MenuCommand::from_id(cmd.id()), Some(cmd));
         }
         assert_eq!(MenuCommand::from_id(0), None);

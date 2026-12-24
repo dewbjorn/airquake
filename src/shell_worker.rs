@@ -19,6 +19,7 @@ enum Job {
     DeleteTab { hwnd: isize, name: String },
     AddTab { hwnd: isize, name: String },
     Toast { title: String, text: String },
+    Info { title: String, text: String },
     ReaddIcon,
 }
 
@@ -47,6 +48,10 @@ impl ShellWorker {
 
     pub fn toast(&self, title: &str, text: &str) {
         self.send(Job::Toast { title: title.to_owned(), text: text.to_owned() });
+    }
+
+    pub fn info(&self, title: &str, text: &str) {
+        self.send(Job::Info { title: title.to_owned(), text: text.to_owned() });
     }
 
     pub fn readd_icon(&self) {
@@ -86,13 +91,18 @@ fn run(queue: Receiver<Job>, toaster: Toaster) {
                 .err()
                 .map(|e| (name, format!("could not bring back the taskbar button: {e}"))),
             Job::Toast { title, text } => {
-                boxes.extend(toast(toaster, &title, &text));
+                boxes.extend(box_on_failure(toaster.error(&title, &text), &title, &text));
+                None
+            }
+            Job::Info { title, text } => {
+                boxes.extend(box_on_failure(toaster.info(&title, &text), &title, &text));
                 None
             }
             Job::ReaddIcon => toaster.readd().err().map(|e| ("tray".to_owned(), format!("could not re-add the tray icon: {e}"))),
         };
         if let Some((name, text)) = failure {
-            boxes.extend(toast(toaster, &format!("Airquake - {name}"), &text));
+            let title = format!("Airquake - {name}");
+            boxes.extend(box_on_failure(toaster.error(&title, &text), &title, &text));
         }
     }
     // an error shown at exit must stay up until it is read, not vanish with the process
@@ -116,9 +126,8 @@ fn with_taskbar(
 }
 
 /// The error box when the toast fails, open until the user closes it.
-fn toast(toaster: Toaster, title: &str, text: &str) -> Option<JoinHandle<()>> {
-    toaster
-        .error(title, text)
+fn box_on_failure(shown: windows::core::Result<()>, title: &str, text: &str) -> Option<JoinHandle<()>> {
+    shown
         .err()
         .map(|e| win::error_box_detached(title.to_owned(), format!("{text}\n(tray notification failed: {e})")))
 }

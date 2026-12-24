@@ -14,6 +14,7 @@ pub const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 5;
 pub const WM_APP_MOVE_SIZE: u32 = WM_APP + 6;
 pub const WM_APP_LOCATION: u32 = WM_APP + 7;
 pub const WM_APP_DIM_CLICK: u32 = WM_APP + 8;
+pub const WM_APP_UPDATE_CHECKED: u32 = WM_APP + 9;
 
 #[derive(Debug, Error)]
 pub enum IpcError {
