@@ -129,12 +129,13 @@ struct Updates {
     last_check: Option<Instant>,
     ready: Option<Version>,
     restart: bool,
+    cleanup_failure: FailureLatch,
     results: (Sender<Checked>, Receiver<Checked>),
 }
 
 impl Updates {
     fn new(exe: PathBuf) -> Updates {
-        Updates { exe, enabled: false, checking: false, last_check: None, ready: None, restart: false, results: channel() }
+        Updates { exe, enabled: false, checking: false, last_check: None, ready: None, restart: false, cleanup_failure: FailureLatch::default(), results: channel() }
     }
 
     fn due(&self) -> bool {
@@ -950,8 +951,14 @@ impl App {
         // an open tray menu swallows posted messages, so a result may still be waiting here
         self.on_update_checked();
         // by the first tick the version that was replaced has long exited
-        if let Err(e) = update::remove_old(&self.updates.exe) {
-            self.report("update", &e.to_string());
+        match update::remove_old(&self.updates.exe) {
+            Ok(()) => self.updates.cleanup_failure.clear(),
+            Err(e) => {
+                let text = e.to_string();
+                if self.updates.cleanup_failure.fail(&text) {
+                    self.report("update", &text);
+                }
+            }
         }
         if !self.updates.due() {
             return;

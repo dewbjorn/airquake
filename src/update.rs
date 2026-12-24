@@ -12,6 +12,8 @@ use thiserror::Error;
 const LATEST_RELEASE: &str = "https://api.github.com/repos/dewbjorn/airquake/releases/latest";
 const DOWNLOADS: &str = "https://github.com/dewbjorn/airquake/releases/download/";
 const STAGED_SUFFIX: &str = ".update";
+// not ".old", which people use for their own backups
+const REPLACED_SUFFIX: &str = ".replaced-by-update";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(u32, u32, u32);
@@ -191,7 +193,7 @@ fn staged_path(exe: &Path, version: Version) -> PathBuf {
 }
 
 fn old_path(exe: &Path) -> PathBuf {
-    with_suffix(exe, ".old")
+    with_suffix(exe, REPLACED_SUFFIX)
 }
 
 fn with_suffix(exe: &Path, suffix: &str) -> PathBuf {
@@ -367,11 +369,19 @@ mod tests {
         check_with(&folder, &good_release()).0.unwrap();
         assert!(apply_staged(&folder.exe, CURRENT).unwrap());
         assert_eq!(fs::read(&folder.exe).unwrap(), NEW_EXE);
-        assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.old"]);
+        assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.replaced-by-update"]);
         assert!(!apply_staged(&folder.exe, Version(0, 4, 10)).unwrap());
         remove_old(&folder.exe).unwrap();
         remove_old(&folder.exe).unwrap();
         assert_eq!(folder.files(), ["airquake-v0.4.3.exe"]);
+    }
+
+    #[test]
+    fn a_backup_made_by_the_user_is_left_alone() {
+        let folder = Folder::new("backup");
+        fs::write(folder.dir.join("airquake-v0.4.3.exe.old"), "backup").unwrap();
+        remove_old(&folder.exe).unwrap();
+        assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.old"]);
     }
 
     #[test]
@@ -383,7 +393,7 @@ mod tests {
         assert!(apply_staged(&folder.exe, CURRENT).unwrap());
         assert_eq!(fs::read(&folder.exe).unwrap(), b"0.4.10");
         assert!(!apply_staged(&folder.exe, Version(0, 4, 10)).unwrap());
-        assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.old"]);
+        assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.replaced-by-update"]);
     }
 
     #[test]
