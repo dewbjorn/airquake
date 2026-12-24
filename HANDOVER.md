@@ -1,31 +1,34 @@
 # Handover: automatic updates on Windows
 
-The updater is written and on the `auto-update` branch, but **it has never run on Windows**. There is no pre-release yet. Delete this file before merging to `main`.
+The updater is written and on the `auto-update` branch. Its tests pass on Windows, but **a full update from a GitHub release has not been run there yet**. There is no pre-release yet. Delete this file before merging to `main`.
 
 ## How it works
 
 1. **Check:** 30 seconds after start, then once a day. Without a connection it tries again every hour.
-2. **Download:** the newest full release is downloaded in the background, next to the exe. It is thrown away if its SHA-256 checksum doesn't match.
-3. **Apply:** at the next start, or when **Restart to update** is picked in the tray menu. The exe keeps its path and file name, because "Start with Windows" points at them. If the new version can't be launched, the old one is put back.
+2. **Download:** the newest full release is downloaded in the background, next to the exe. It is thrown away if its SHA-256 checksum doesn't match. If the release is withdrawn, the next check deletes the download.
+3. **Apply:** at the next start, or when **Restart to update** is picked in the tray menu. The exe keeps its path and file name, because "Start with Windows" points at them. The checksum is checked again first. If the new version can't be launched, the old one is put back and keeps running, and that version is not tried again.
 4. **Turn off:** clear **Update automatically** in the settings and click **Save**. It is on by default.
+
+The downloaded version, its checksum and a version that failed to launch are kept in `update.json`, next to the settings file. To try a failed version again, delete that file.
 
 The logic is in `src/update.rs`, the Windows download in `src/http.rs`, and the timer and restart in `src/app.rs`.
 
 ## What was checked
 
-All of this was done on a Mac:
+On Windows:
 
-- The 14 updater tests that don't need Windows pass.
-- A run pretending to be 0.4.2 downloaded the real 0.4.3 release, matched its checksum and swapped it in. It used `curl`, not the code in `src/http.rs`.
-- The whole project passes type-checking for Windows.
+- All 181 tests pass, including swapping an exe while it runs and the real download from GitHub.
+- A test build swapped itself for a newer one at start and launched it. The download was put in place by hand.
+- A test build with a broken update went back to the old version and kept running.
+- The **Update automatically** checkbox stays clear of the **Save** button at the smallest window size.
 
 ## Still to check on Windows
 
-- [ ] `cargo test --locked`, which includes swapping an exe while it runs
-- [ ] The real download: `cargo test --locked the_latest_release_downloads_and_matches_its_checksum -- --ignored`
+Close Airquake first, because only one copy can run at a time.
+
 - [ ] `scripts/smoke.ps1`
-- [ ] The **Update automatically** checkbox: how it looks, and that it is saved
-- [ ] A real update at the next start
+- [ ] That the **Update automatically** checkbox is saved
+- [ ] A real update from GitHub at the next start
 - [ ] A real update through **Restart to update** in the tray menu
 - [ ] Staying quiet when offline, and showing a notification for failures that matter
 
@@ -48,10 +51,12 @@ This build is numbered 0.4.3, the same as the latest release, so **it won't find
 ## Watch out for
 
 - **Don't push a `v0.4.4` tag from this branch as it is.** The release workflow would publish it as a full release and make it "Latest".
-- **Don't click Save in the settings before testing an update to 0.4.3.** Saving adds `auto_update` to the settings file, and 0.4.3 then refuses to read it. Deleting that entry fixes it.
+- **Test an update to 0.4.3 with a separate settings file.** Set `AIRQUAKE_CONFIG` to the path of a file that contains `{"apps":[]}`. This branch adds `auto_update` to the settings file, and 0.4.3 then refuses to read it. That happens on **Save**, when a managed window is resized or moved to another monitor, and when there is no settings file yet. Deleting that entry fixes it.
 - **Use plain `x.y.z` version numbers.** The updater can't read names like `0.4.4-beta.1`, and a build with such a version crashes.
 - **Pre-releases are never offered as updates.** The updater only looks at GitHub's latest full release.
 - **The checksum comes from GitHub too.** It catches broken downloads, not a hijacked GitHub account.
+- **A version that starts and then crashes is not rolled back.** Only a failed launch is. The old exe stays next to the new one as `<exe name>.replaced-by-update` until the new version has run for 30 seconds.
+- **Withdrawing a release isn't instant.** A PC that downloaded it still installs it if Airquake restarts before its next daily check.
 - **Version 0.4.3 and older can't update themselves.** The first release with the updater has to be downloaded by hand.
 
 ## Publishing a pre-release
