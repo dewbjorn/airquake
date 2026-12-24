@@ -198,7 +198,7 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     };
     let Err(e) = relaunch(&exe, startup) else { return Ok(()) };
     updater.roll_back()?;
-    let mut problem = format!("{version} could not be started, so the old version stays in use: {e}");
+    let mut problem = failed_launch_text(version, &e);
     if let Err(e) = updater.skip(version) {
         problem.push_str(&format!("\n{e}"));
     }
@@ -206,6 +206,12 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
         Ended::Exit => Ok(()),
         Ended::Restart | Ended::Updated(_) => relaunch(&exe, Startup::Background).map_err(AppError::Relaunch),
     }
+}
+
+fn failed_launch_text(version: Version, error: &std::io::Error) -> String {
+    // Windows' own text can hold an unfilled "%1" and is too long for a notification
+    let reason = error.raw_os_error().map_or_else(|| error.to_string(), |code| format!("Windows error {code}"));
+    format!("{version} could not be started, so the old version stays in use. Airquake will try again with the next release. ({reason})")
 }
 
 fn relaunch(exe: &Path, startup: Startup) -> std::io::Result<()> {
@@ -1132,6 +1138,15 @@ mod tests {
         assert_eq!(route(&msg(main, WM_TIMER, SETTLE_TIMER), main), Event::SettleTimer);
         let moved = MSG { lParam: LPARAM(42), ..msg(main, ipc::WM_APP_LOCATION, 0) };
         assert_eq!(route(&moved, main), Event::Location(HWND(42 as *mut c_void)));
+    }
+
+    #[test]
+    fn a_failed_launch_is_explained_with_the_error_code() {
+        let text = failed_launch_text("0.4.9".parse().unwrap(), &std::io::Error::from_raw_os_error(193));
+        assert_eq!(
+            text,
+            "0.4.9 could not be started, so the old version stays in use. Airquake will try again with the next release. (Windows error 193)"
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@ The logic is in `src/update.rs`, the Windows download in `src/http.rs`, and the 
 
 On Windows:
 
-- All 181 tests pass, including swapping an exe while it runs and the real download from GitHub.
+- All 182 tests pass, including swapping an exe while it runs and the real download from GitHub.
 - A test build swapped itself for a newer one at start and launched it. The download was put in place by hand.
 - A test build with a broken update went back to the old version and kept running.
 - The **Update automatically** checkbox stays clear of the **Save** button at the smallest window size.
