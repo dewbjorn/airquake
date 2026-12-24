@@ -982,14 +982,13 @@ impl App {
         }
         self.updates.last_check = Some(Instant::now());
         match checked {
-            Ok(Some(version)) if self.updates.ready != Some(version) => {
-                self.updates.ready = Some(version);
-                if self.updates.enabled {
+            Ok(ready) => {
+                let before = std::mem::replace(&mut self.updates.ready, ready);
+                if let Some(version) = self.updates.offered().filter(|v| before != Some(*v)) {
                     let text = "It is used the next time Airquake starts. To use it now, pick Restart to update in the tray menu.";
                     self.shell.info(&format!("Airquake {version} is ready"), text);
                 }
             }
-            Ok(_) => {}
             Err(e) => self.report("update", &e.to_string()),
         }
     }

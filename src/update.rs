@@ -143,6 +143,8 @@ impl Updater {
         let release: Release = serde_json::from_slice(&fetch(LATEST_RELEASE)?)?;
         let latest: Version = release.tag_name.strip_prefix('v').unwrap_or(&release.tag_name).parse()?;
         if latest <= current {
+            // a newer version that was downloaded before is no longer released
+            self.discard_staged()?;
             return Ok(None);
         }
         let name = format!("airquake-v{latest}.exe");
@@ -445,6 +447,15 @@ mod tests {
         fs::write(folder.dir.join("airquake-v0.4.3.exe.old"), "backup").unwrap();
         folder.updater.remove_old().unwrap();
         assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.old"]);
+    }
+
+    #[test]
+    fn a_downloaded_release_that_is_withdrawn_is_not_applied() {
+        let folder = Folder::new("withdrawn");
+        check_with(&folder, &good_release()).0.unwrap();
+        assert_eq!(check_with(&folder, &release("v0.4.3", "x", None)).0.unwrap(), None);
+        assert_eq!(folder.files(), ["airquake-v0.4.3.exe"]);
+        assert_eq!(folder.updater.apply_staged(CURRENT).unwrap(), None);
     }
 
     #[test]
