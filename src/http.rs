@@ -122,7 +122,7 @@ mod tests {
     fn the_latest_release_downloads_and_matches_its_checksum() {
         let dir = std::env::temp_dir().join(format!("airquake-test-{}-http", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let ready = crate::update::check(&dir.join("airquake.exe"), "0.0.1".parse().unwrap(), get);
+        let ready = crate::update::Updater::new(&dir.join("airquake.exe"), &dir.join("config.json")).check("0.0.1".parse().unwrap(), get);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(ready.unwrap().is_some());
     }

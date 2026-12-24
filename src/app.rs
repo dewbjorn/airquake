@@ -30,7 +30,7 @@ use crate::ipc::{self, IpcError};
 use crate::quake_window::{self, PhaseKind, QuakeError, QuakeWindow, ToggleAction};
 use crate::shell_worker::ShellWorker;
 use crate::tray::{MenuCommand, Tray};
-use crate::update::{self, UpdateError, Version};
+use crate::update::{UpdateError, Updater, Version};
 use crate::win;
 use crate::window_finder::{self, FindError, PendingLaunch};
 
@@ -123,7 +123,7 @@ struct App {
 type Checked = Result<Option<Version>, UpdateError>;
 
 struct Updates {
-    exe: PathBuf,
+    updater: Updater,
     enabled: bool,
     checking: bool,
     last_check: Option<Instant>,
@@ -134,8 +134,8 @@ struct Updates {
 }
 
 impl Updates {
-    fn new(exe: PathBuf) -> Updates {
-        Updates { exe, enabled: false, checking: false, last_check: None, ready: None, restart: false, cleanup_failure: FailureLatch::default(), results: channel() }
+    fn new(updater: Updater) -> Updates {
+        Updates { updater, enabled: false, checking: false, last_check: None, ready: None, restart: false, cleanup_failure: FailureLatch::default(), results: channel() }
     }
 
     fn due(&self) -> bool {
@@ -187,13 +187,15 @@ pub fn run(startup: Startup) -> Result<(), AppError> {
     // read before an update renames the running exe
     let exe = std::env::current_exe().map_err(AppError::Exe)?;
     // the single instance lock is released when this returns, so the new process can take it
-    match run_instance(startup, &exe)? {
+    let config_path = config::config_path()?;
+    let updater = Updater::new(&exe, &config_path);
+    match run_instance(startup, config_path, &updater)? {
         Ended::Exit => Ok(()),
         Ended::Restart => relaunch(&exe, Startup::Background).map_err(AppError::Relaunch),
         Ended::Updated => match relaunch(&exe, startup) {
             Ok(()) => Ok(()),
             Err(e) => {
-                update::roll_back(&exe)?;
+                updater.roll_back()?;
                 Err(AppError::Relaunch(e))
             }
         },
@@ -211,7 +213,7 @@ fn relaunch(exe: &Path, startup: Startup) -> std::io::Result<()> {
     Ok(())
 }
 
-fn run_instance(startup: Startup, exe: &Path) -> Result<Ended, AppError> {
+fn run_instance(startup: Startup, config_path: PathBuf, updater: &Updater) -> Result<Ended, AppError> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
     let _instance = match SingleInstance::acquire() {
         Err(AppError::AlreadyRunning) if startup == Startup::OpenSettings => {
@@ -225,10 +227,9 @@ fn run_instance(startup: Startup, exe: &Path) -> Result<Ended, AppError> {
         other => other?,
     };
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let config_path = config::config_path()?;
     let cfg = config::load(&config_path)?;
-    let applied = if cfg.auto_update { update::apply_staged(exe, Version::current()) } else { Ok(false) };
-    if matches!(applied, Ok(true)) {
+    let applied = if cfg.auto_update { updater.apply_staged(Version::current()) } else { Ok(None) };
+    if matches!(applied, Ok(Some(_))) {
         return Ok(Ended::Updated);
     }
     let hwnd = create_main_window()?;
@@ -240,7 +241,7 @@ fn run_instance(startup: Startup, exe: &Path) -> Result<Ended, AppError> {
     let _location = LocationHook::install(hwnd)?;
     install_panic_hook();
     let last_foreground = unsafe { GetForegroundWindow() };
-    let mut app = App { hwnd, config_path, tray, shell, apps: Vec::new(), settings: None, last_foreground, edge_timer: false, edge_failure: FailureLatch::default(), updates: Updates::new(exe.to_owned()) };
+    let mut app = App { hwnd, config_path, tray, shell, apps: Vec::new(), settings: None, last_foreground, edge_timer: false, edge_failure: FailureLatch::default(), updates: Updates::new(updater.clone()) };
     app.apply(cfg);
     if let Err(e) = applied {
         app.report("update", &e.to_string());
@@ -951,7 +952,7 @@ impl App {
         // an open tray menu swallows posted messages, so a result may still be waiting here
         self.on_update_checked();
         // by the first tick the version that was replaced has long exited
-        match update::remove_old(&self.updates.exe) {
+        match self.updates.updater.remove_old() {
             Ok(()) => self.updates.cleanup_failure.clear(),
             Err(e) => {
                 let text = e.to_string();
@@ -964,9 +965,9 @@ impl App {
             return;
         }
         self.updates.checking = true;
-        let (exe, results, hwnd) = (self.updates.exe.clone(), self.updates.results.0.clone(), self.hwnd.0 as isize);
+        let (updater, results, hwnd) = (self.updates.updater.clone(), self.updates.results.0.clone(), self.hwnd.0 as isize);
         std::thread::spawn(move || {
-            let checked = update::check(&exe, Version::current(), http::get);
+            let checked = updater.check(Version::current(), http::get);
             // both fail only when Airquake exited during the download
             let _ = results.send(checked);
             let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), ipc::WM_APP_UPDATE_CHECKED, WPARAM(0), LPARAM(0)) };
@@ -1137,7 +1138,7 @@ mod tests {
 
     #[test]
     fn updates_are_checked_once_a_day_and_offered_only_while_enabled() {
-        let mut updates = Updates::new(PathBuf::from("airquake.exe"));
+        let mut updates = Updates::new(Updater::new(Path::new("airquake.exe"), Path::new("config.json")));
         updates.ready = Some(Version::current());
         assert!(!updates.due() && updates.offered().is_none());
         updates.enabled = true;

@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -15,7 +15,8 @@ const STAGED_SUFFIX: &str = ".update";
 // not ".old", which people use for their own backups
 const REPLACED_SUFFIX: &str = ".replaced-by-update";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Version(u32, u32, u32);
 
 impl Version {
@@ -33,6 +34,20 @@ impl FromStr for Version {
             Ok(&[major, minor, patch]) => Ok(Version(major, minor, patch)),
             _ => Err(UpdateError::Version(text.to_owned())),
         }
+    }
+}
+
+impl TryFrom<String> for Version {
+    type Error = UpdateError;
+
+    fn try_from(text: String) -> Result<Version, UpdateError> {
+        text.parse()
+    }
+}
+
+impl From<Version> for String {
+    fn from(version: Version) -> String {
+        version.to_string()
     }
 }
 
@@ -66,6 +81,12 @@ pub enum UpdateError {
     NoExe(Version),
     #[error("the download of {0} does not match its checksum, so it was thrown away")]
     Checksum(Version),
+    #[error("the downloaded {0} was changed on disk, so it was deleted and not installed")]
+    Changed(Version),
+    #[error("cannot read {}: {source}", .path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("{} is not valid, delete it: {source}", .path.display())]
+    State { path: PathBuf, source: serde_json::Error },
     #[error("cannot write {}: {source}", .path.display())]
     Write { path: PathBuf, source: io::Error },
     #[error("cannot put the old version back, rename {} to {} yourself: {source}", .old.display(), .exe.display())]
@@ -92,108 +113,145 @@ struct Asset {
     digest: Option<String>,
 }
 
-/// Downloads the latest release next to `exe` if it is newer than `current`. Returns the version
-/// that is ready to be applied, also when an earlier check already downloaded it.
-pub fn check(
-    exe: &Path,
-    current: Version,
-    fetch: impl Fn(&str) -> Result<Vec<u8>, FetchError>,
-) -> Result<Option<Version>, UpdateError> {
-    let release: Release = serde_json::from_slice(&fetch(LATEST_RELEASE)?)?;
-    let latest: Version = release.tag_name.strip_prefix('v').unwrap_or(&release.tag_name).parse()?;
-    if latest <= current {
-        return Ok(None);
-    }
-    let staged = staged_path(exe, latest);
-    if staged.exists() {
-        return Ok(Some(latest));
-    }
-    let name = format!("airquake-v{latest}.exe");
-    let (url, expected) = release
-        .assets
-        .iter()
-        .find(|a| a.name == name && a.browser_download_url.starts_with(DOWNLOADS))
-        .and_then(|a| Some((&a.browser_download_url, a.digest.as_deref()?.strip_prefix("sha256:")?)))
-        .ok_or(UpdateError::NoExe(latest))?;
-    let bytes = fetch(url)?;
-    if !sha256(&bytes).eq_ignore_ascii_case(expected) {
-        return Err(UpdateError::Checksum(latest));
-    }
-    // written under another name first, so a crash halfway never leaves half an exe to apply
-    let partial = with_suffix(exe, ".partial");
-    write_synced(&partial, &bytes).map_err(|source| UpdateError::Write { path: partial.clone(), source })?;
-    fs::rename(&partial, &staged).map_err(|source| UpdateError::Write { path: staged, source })?;
-    Ok(Some(latest))
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    staged: Option<Staged>,
 }
 
-/// Puts the newest downloaded version in place of `exe`, which may be running: Windows lets a
-/// running exe be renamed but not overwritten. Returns whether `exe` is now another version.
-pub fn apply_staged(exe: &Path, current: Version) -> Result<bool, UpdateError> {
-    let mut newest = None;
-    for (version, path) in staged(exe)? {
-        if version > current && newest.as_ref().is_none_or(|(v, _)| version > *v) {
-            newest = Some((version, path));
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Staged {
+    version: Version,
+    sha256: String,
+}
+
+/// Keeps its state next to the config and not next to the exe: that is often the Downloads folder,
+/// where anything can drop a file that looks like an update.
+#[derive(Clone)]
+pub struct Updater {
+    exe: PathBuf,
+    state: PathBuf,
+}
+
+impl Updater {
+    pub fn new(exe: &Path, config: &Path) -> Updater {
+        Updater { exe: exe.to_owned(), state: config.with_file_name("update.json") }
+    }
+
+    /// Downloads the latest release next to the exe if it is newer than `current`. Returns the
+    /// version that is ready to be applied, also when an earlier check already downloaded it.
+    pub fn check(&self, current: Version, fetch: impl Fn(&str) -> Result<Vec<u8>, FetchError>) -> Result<Option<Version>, UpdateError> {
+        let release: Release = serde_json::from_slice(&fetch(LATEST_RELEASE)?)?;
+        let latest: Version = release.tag_name.strip_prefix('v').unwrap_or(&release.tag_name).parse()?;
+        if latest <= current {
+            return Ok(None);
         }
-    }
-    if let Some((_, path)) = newest {
-        let old = old_path(exe);
-        fs::rename(exe, &old).map_err(|source| UpdateError::Write { path: old, source })?;
-        if let Err(source) = fs::rename(&path, exe) {
-            roll_back(exe)?;
-            return Err(UpdateError::Write { path: exe.to_owned(), source });
+        let name = format!("airquake-v{latest}.exe");
+        let (url, expected) = release
+            .assets
+            .iter()
+            .find(|a| a.name == name && a.browser_download_url.starts_with(DOWNLOADS))
+            .and_then(|a| Some((&a.browser_download_url, a.digest.as_deref()?.strip_prefix("sha256:")?)))
+            .ok_or(UpdateError::NoExe(latest))?;
+        let wanted = Staged { version: latest, sha256: expected.to_ascii_lowercase() };
+        if self.read_state()?.staged.as_ref() == Some(&wanted) && self.staged_sha256()?.as_ref() == Some(&wanted.sha256) {
+            return Ok(Some(latest));
         }
-        // older downloads are left for the new version's own start to delete
-        return Ok(true);
+        let bytes = fetch(url)?;
+        if sha256(&bytes) != wanted.sha256 {
+            return Err(UpdateError::Checksum(latest));
+        }
+        // written under another name first, so a crash halfway never leaves half an exe to apply
+        let partial = with_suffix(&self.exe, ".partial");
+        write_synced(&partial, &bytes).map_err(|source| UpdateError::Write { path: partial.clone(), source })?;
+        // forgotten before the file changes, so a crash in between doesn't look like tampering
+        self.discard_staged()?;
+        let path = self.staged_path();
+        fs::rename(&partial, &path).map_err(|source| UpdateError::Write { path, source })?;
+        self.write_state(&State { staged: Some(wanted), ..self.read_state()? })?;
+        Ok(Some(latest))
     }
-    for (_, path) in staged(exe)? {
-        fs::remove_file(&path).map_err(|source| UpdateError::Write { path, source })?;
+
+    /// Puts the downloaded version in place of the exe, which may be running: Windows lets a
+    /// running exe be renamed but not overwritten. Returns the version the exe is now, if it changed.
+    pub fn apply_staged(&self, current: Version) -> Result<Option<Version>, UpdateError> {
+        let Some(staged) = self.read_state()?.staged else { return Ok(None) };
+        if staged.version <= current {
+            self.discard_staged()?;
+            return Ok(None);
+        }
+        // missing when another copy of Airquake with the same config downloaded it
+        let Some(found) = self.staged_sha256()? else { return Ok(None) };
+        if found != staged.sha256 {
+            self.discard_staged()?;
+            return Err(UpdateError::Changed(staged.version));
+        }
+        let old = self.old_path();
+        fs::rename(&self.exe, &old).map_err(|source| UpdateError::Write { path: old, source })?;
+        if let Err(source) = fs::rename(self.staged_path(), &self.exe) {
+            self.roll_back()?;
+            return Err(UpdateError::Write { path: self.exe.clone(), source });
+        }
+        Ok(Some(staged.version))
     }
-    Ok(false)
+
+    /// Undoes `apply_staged`.
+    pub fn roll_back(&self) -> Result<(), UpdateError> {
+        let old = self.old_path();
+        fs::rename(&old, &self.exe).map_err(|source| UpdateError::RollBack { old, exe: self.exe.clone(), source })
+    }
+
+    /// Deletes the version that `apply_staged` replaced, once it no longer runs.
+    pub fn remove_old(&self) -> Result<(), UpdateError> {
+        remove_if_there(&self.old_path())
+    }
+
+    fn discard_staged(&self) -> Result<(), UpdateError> {
+        let state = self.read_state()?;
+        if state.staged.is_some() {
+            self.write_state(&State { staged: None, ..state })?;
+        }
+        remove_if_there(&self.staged_path())
+    }
+
+    fn staged_sha256(&self) -> Result<Option<String>, UpdateError> {
+        Ok(read_if_there(&self.staged_path())?.map(|bytes| sha256(&bytes)))
+    }
+
+    fn read_state(&self) -> Result<State, UpdateError> {
+        let Some(bytes) = read_if_there(&self.state)? else { return Ok(State::default()) };
+        serde_json::from_slice(&bytes).map_err(|source| UpdateError::State { path: self.state.clone(), source })
+    }
+
+    fn write_state(&self, state: &State) -> Result<(), UpdateError> {
+        let bytes = serde_json::to_vec_pretty(state).expect("state always serializes");
+        let tmp = with_suffix(&self.state, ".tmp");
+        write_synced(&tmp, &bytes)
+            .and_then(|()| fs::rename(&tmp, &self.state))
+            .map_err(|source| UpdateError::Write { path: self.state.clone(), source })
+    }
+
+    fn staged_path(&self) -> PathBuf {
+        with_suffix(&self.exe, STAGED_SUFFIX)
+    }
+
+    fn old_path(&self) -> PathBuf {
+        with_suffix(&self.exe, REPLACED_SUFFIX)
+    }
 }
 
-/// Undoes `apply_staged`.
-pub fn roll_back(exe: &Path) -> Result<(), UpdateError> {
-    let old = old_path(exe);
-    fs::rename(&old, exe).map_err(|source| UpdateError::RollBack { old, exe: exe.to_owned(), source })
+fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>, UpdateError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(UpdateError::Read { path: path.to_owned(), source }),
+    }
 }
 
-/// Deletes the version that `apply_staged` replaced, once it no longer runs.
-pub fn remove_old(exe: &Path) -> Result<(), UpdateError> {
-    let old = old_path(exe);
-    match fs::remove_file(&old) {
-        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(UpdateError::Write { path: old, source }),
+fn remove_if_there(path: &Path) -> Result<(), UpdateError> {
+    match fs::remove_file(path) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(UpdateError::Write { path: path.to_owned(), source }),
         _ => Ok(()),
     }
-}
-
-fn staged(exe: &Path) -> Result<Vec<(Version, PathBuf)>, UpdateError> {
-    let dir = exe.parent().expect("an exe path has a folder");
-    let read_err = |source| UpdateError::Write { path: dir.to_owned(), source };
-    let prefix = format!("{}.", file_name(exe));
-    let mut found = Vec::new();
-    for entry in fs::read_dir(dir).map_err(read_err)? {
-        let path = entry.map_err(read_err)?.path();
-        let version = file_name(&path)
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.strip_suffix(STAGED_SUFFIX))
-            .and_then(|version| version.parse().ok());
-        if let Some(version) = version {
-            found.push((version, path));
-        }
-    }
-    Ok(found)
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-}
-
-fn staged_path(exe: &Path, version: Version) -> PathBuf {
-    with_suffix(exe, &format!(".{version}{STAGED_SUFFIX}"))
-}
-
-fn old_path(exe: &Path) -> PathBuf {
-    with_suffix(exe, REPLACED_SUFFIX)
 }
 
 fn with_suffix(exe: &Path, suffix: &str) -> PathBuf {
@@ -221,22 +279,27 @@ mod tests {
     const NEW_EXE: &[u8] = b"new exe";
 
     struct Folder {
+        root: PathBuf,
         dir: PathBuf,
         exe: PathBuf,
+        updater: Updater,
     }
 
     impl Folder {
         fn new(name: &str) -> Folder {
-            let dir = std::env::temp_dir().join(format!("airquake-test-{}-update-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
+            let root = std::env::temp_dir().join(format!("airquake-test-{}-update-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let (dir, config) = (root.join("exe"), root.join("config"));
             fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&config).unwrap();
             let exe = dir.join("airquake-v0.4.3.exe");
             fs::write(&exe, "old exe").unwrap();
-            Folder { dir, exe }
+            let updater = Updater::new(&exe, &config.join("config.json"));
+            Folder { root, dir, exe, updater }
         }
 
         fn files(&self) -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(&self.dir).unwrap().map(|e| file_name(&e.unwrap().path())).collect();
+            let mut names: Vec<String> = fs::read_dir(&self.dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
             names.sort();
             names
         }
@@ -244,7 +307,7 @@ mod tests {
 
     impl Drop for Folder {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
+            let _ = fs::remove_dir_all(&self.root);
         }
     }
 
@@ -265,7 +328,7 @@ mod tests {
 
     fn check_with(folder: &Folder, release: &str) -> (Result<Option<Version>, UpdateError>, Vec<String>) {
         let urls = RefCell::new(Vec::new());
-        let result = check(&folder.exe, CURRENT, |url| {
+        let result = folder.updater.check(CURRENT, |url| {
             urls.borrow_mut().push(url.to_owned());
             Ok(if url == LATEST_RELEASE { release.as_bytes().to_vec() } else { NEW_EXE.to_vec() })
         });
@@ -293,7 +356,7 @@ mod tests {
         let (result, urls) = check_with(&folder, &good_release());
         assert_eq!(result.unwrap(), Some(Version(0, 4, 10)));
         assert_eq!(urls[1], format!("{DOWNLOADS}v0.4.10/airquake-v0.4.10.exe"));
-        assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.0.4.10.update"]);
+        assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.update"]);
         assert_eq!(fs::read(&folder.exe).unwrap(), b"old exe");
     }
 
@@ -344,9 +407,8 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_written_is_a_lasting_error() {
         let folder = Folder::new("read-only");
-        let gone = folder.dir.join("gone").join("airquake.exe");
-        let error = check(&gone, CURRENT, |url| Ok(if url == LATEST_RELEASE { good_release().into_bytes() } else { NEW_EXE.to_vec() }));
-        let error = error.unwrap_err();
+        fs::remove_dir_all(&folder.dir).unwrap();
+        let error = check_with(&folder, &good_release()).0.unwrap_err();
         assert!(matches!(error, UpdateError::Write { .. }) && !error.is_temporary());
     }
 
@@ -367,12 +429,13 @@ mod tests {
     fn applying_swaps_the_exe_under_the_same_name() {
         let folder = Folder::new("apply");
         check_with(&folder, &good_release()).0.unwrap();
-        assert!(apply_staged(&folder.exe, CURRENT).unwrap());
+        assert_eq!(folder.updater.apply_staged(CURRENT).unwrap(), Some(Version(0, 4, 10)));
         assert_eq!(fs::read(&folder.exe).unwrap(), NEW_EXE);
         assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.replaced-by-update"]);
-        assert!(!apply_staged(&folder.exe, Version(0, 4, 10)).unwrap());
-        remove_old(&folder.exe).unwrap();
-        remove_old(&folder.exe).unwrap();
+        assert_eq!(folder.updater.apply_staged(Version(0, 4, 10)).unwrap(), None);
+        assert!(folder.updater.read_state().unwrap().staged.is_none());
+        folder.updater.remove_old().unwrap();
+        folder.updater.remove_old().unwrap();
         assert_eq!(folder.files(), ["airquake-v0.4.3.exe"]);
     }
 
@@ -380,37 +443,66 @@ mod tests {
     fn a_backup_made_by_the_user_is_left_alone() {
         let folder = Folder::new("backup");
         fs::write(folder.dir.join("airquake-v0.4.3.exe.old"), "backup").unwrap();
-        remove_old(&folder.exe).unwrap();
+        folder.updater.remove_old().unwrap();
         assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.old"]);
     }
 
     #[test]
-    fn applying_takes_the_newest_and_the_next_start_deletes_the_rest() {
-        let folder = Folder::new("newest");
-        for version in [Version(0, 4, 2), Version(0, 4, 9), Version(0, 4, 10)] {
-            fs::write(staged_path(&folder.exe, version), version.to_string()).unwrap();
+    fn a_file_that_airquake_did_not_download_is_not_applied() {
+        let folder = Folder::new("planted");
+        for name in ["airquake-v0.4.3.exe.update", "airquake-v0.4.3.exe.99.0.0.update"] {
+            fs::write(folder.dir.join(name), "planted").unwrap();
         }
-        assert!(apply_staged(&folder.exe, CURRENT).unwrap());
-        assert_eq!(fs::read(&folder.exe).unwrap(), b"0.4.10");
-        assert!(!apply_staged(&folder.exe, Version(0, 4, 10)).unwrap());
-        assert_eq!(folder.files(), ["airquake-v0.4.3.exe", "airquake-v0.4.3.exe.replaced-by-update"]);
+        assert_eq!(folder.updater.apply_staged(CURRENT).unwrap(), None);
+        assert_eq!(fs::read(&folder.exe).unwrap(), b"old exe");
+    }
+
+    #[test]
+    fn a_download_changed_on_disk_is_deleted_and_not_applied() {
+        let folder = Folder::new("changed");
+        check_with(&folder, &good_release()).0.unwrap();
+        fs::write(folder.updater.staged_path(), "changed").unwrap();
+        assert!(matches!(folder.updater.apply_staged(CURRENT), Err(UpdateError::Changed(Version(0, 4, 10)))));
+        assert_eq!(fs::read(&folder.exe).unwrap(), b"old exe");
+        assert_eq!(folder.files(), ["airquake-v0.4.3.exe"]);
+        assert_eq!(folder.updater.apply_staged(CURRENT).unwrap(), None);
+    }
+
+    #[test]
+    fn a_download_changed_on_disk_is_downloaded_again() {
+        let folder = Folder::new("changed-again");
+        check_with(&folder, &good_release()).0.unwrap();
+        fs::write(folder.updater.staged_path(), "changed").unwrap();
+        assert_eq!(check_with(&folder, &good_release()).1.len(), 2);
+        assert_eq!(fs::read(folder.updater.staged_path()).unwrap(), NEW_EXE);
     }
 
     #[test]
     fn a_download_no_newer_than_the_running_version_is_deleted() {
         let folder = Folder::new("stale");
-        fs::write(staged_path(&folder.exe, CURRENT), "stale").unwrap();
-        assert!(!apply_staged(&folder.exe, CURRENT).unwrap());
+        check_with(&folder, &good_release()).0.unwrap();
+        assert_eq!(folder.updater.apply_staged(Version(0, 4, 10)).unwrap(), None);
         assert_eq!(fs::read(&folder.exe).unwrap(), b"old exe");
         assert_eq!(folder.files(), ["airquake-v0.4.3.exe"]);
+    }
+
+    // Windows reports the exe path in the case it was started with
+    #[cfg(windows)]
+    #[test]
+    fn a_download_is_applied_when_the_exe_is_started_in_another_case() {
+        let folder = Folder::new("case");
+        check_with(&folder, &good_release()).0.unwrap();
+        let updater = Updater { exe: folder.dir.join("AIRQUAKE-V0.4.3.EXE"), ..folder.updater.clone() };
+        assert_eq!(updater.apply_staged(CURRENT).unwrap(), Some(Version(0, 4, 10)));
+        assert_eq!(fs::read(&folder.exe).unwrap(), NEW_EXE);
     }
 
     #[test]
     fn rolling_back_restores_the_old_exe() {
         let folder = Folder::new("roll-back");
         check_with(&folder, &good_release()).0.unwrap();
-        apply_staged(&folder.exe, CURRENT).unwrap();
-        roll_back(&folder.exe).unwrap();
+        folder.updater.apply_staged(CURRENT).unwrap();
+        folder.updater.roll_back().unwrap();
         assert_eq!(fs::read(&folder.exe).unwrap(), b"old exe");
         assert_eq!(folder.files(), ["airquake-v0.4.3.exe"]);
     }
@@ -422,11 +514,11 @@ mod tests {
         let folder = Folder::new("running");
         fs::copy(r"C:\Windows\System32\PING.EXE", &folder.exe).unwrap();
         let mut child = std::process::Command::new(&folder.exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-        fs::write(staged_path(&folder.exe, Version(0, 4, 10)), NEW_EXE).unwrap();
-        let applied = apply_staged(&folder.exe, CURRENT);
+        check_with(&folder, &good_release()).0.unwrap();
+        let applied = folder.updater.apply_staged(CURRENT);
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(applied.unwrap());
+        assert_eq!(applied.unwrap(), Some(Version(0, 4, 10)));
         assert_eq!(fs::read(&folder.exe).unwrap(), NEW_EXE);
     }
 }
