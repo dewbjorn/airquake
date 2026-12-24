@@ -116,6 +116,8 @@ struct Asset {
 #[derive(Default, Serialize, Deserialize)]
 struct State {
     staged: Option<Staged>,
+    /// The version that could not be started here. Only a newer one is tried after it.
+    failed: Option<Version>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +147,9 @@ impl Updater {
         if latest <= current {
             // a newer version that was downloaded before is no longer released
             self.discard_staged()?;
+            return Ok(None);
+        }
+        if self.read_state()?.failed == Some(latest) {
             return Ok(None);
         }
         let name = format!("airquake-v{latest}.exe");
@@ -194,6 +199,11 @@ impl Updater {
             return Err(UpdateError::Write { path: self.exe.clone(), source });
         }
         Ok(Some(staged.version))
+    }
+
+    /// Keeps `version` from being downloaded again, after it was rolled back.
+    pub fn skip(&self, version: Version) -> Result<(), UpdateError> {
+        self.write_state(&State { staged: None, failed: Some(version), ..self.read_state()? })
     }
 
     /// Undoes `apply_staged`.
@@ -456,6 +466,21 @@ mod tests {
         assert_eq!(check_with(&folder, &release("v0.4.3", "x", None)).0.unwrap(), None);
         assert_eq!(folder.files(), ["airquake-v0.4.3.exe"]);
         assert_eq!(folder.updater.apply_staged(CURRENT).unwrap(), None);
+    }
+
+    #[test]
+    fn a_version_that_could_not_be_started_is_skipped_until_a_newer_one() {
+        let folder = Folder::new("skip");
+        check_with(&folder, &good_release()).0.unwrap();
+        folder.updater.apply_staged(CURRENT).unwrap();
+        folder.updater.roll_back().unwrap();
+        folder.updater.skip(Version(0, 4, 10)).unwrap();
+        let (result, urls) = check_with(&folder, &good_release());
+        assert_eq!(result.unwrap(), None);
+        assert_eq!(urls, [LATEST_RELEASE]);
+        assert_eq!(folder.updater.apply_staged(CURRENT).unwrap(), None);
+        let newer = release("v0.4.11", "airquake-v0.4.11.exe", Some(&format!("sha256:{}", sha256(NEW_EXE))));
+        assert_eq!(check_with(&folder, &newer).0.unwrap(), Some(Version(0, 4, 11)));
     }
 
     #[test]

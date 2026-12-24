@@ -178,27 +178,33 @@ pub enum Startup {
 enum Ended {
     Exit,
     // the exe on disk is a new version now
-    Updated,
+    Updated(Version),
     // the next start applies the downloaded version
     Restart,
 }
 
 pub fn run(startup: Startup) -> Result<(), AppError> {
+    // here because Windows allows it only once per process
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
     // read before an update renames the running exe
     let exe = std::env::current_exe().map_err(AppError::Exe)?;
     // the single instance lock is released when this returns, so the new process can take it
     let config_path = config::config_path()?;
     let updater = Updater::new(&exe, &config_path);
-    match run_instance(startup, config_path, &updater)? {
+    let version = match run_instance(startup, config_path.clone(), &updater, None)? {
+        Ended::Exit => return Ok(()),
+        Ended::Restart => return relaunch(&exe, Startup::Background).map_err(AppError::Relaunch),
+        Ended::Updated(version) => version,
+    };
+    let Err(e) = relaunch(&exe, startup) else { return Ok(()) };
+    updater.roll_back()?;
+    let mut problem = format!("{version} could not be started, so the old version stays in use: {e}");
+    if let Err(e) = updater.skip(version) {
+        problem.push_str(&format!("\n{e}"));
+    }
+    match run_instance(startup, config_path, &updater, Some(problem))? {
         Ended::Exit => Ok(()),
-        Ended::Restart => relaunch(&exe, Startup::Background).map_err(AppError::Relaunch),
-        Ended::Updated => match relaunch(&exe, startup) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                updater.roll_back()?;
-                Err(AppError::Relaunch(e))
-            }
-        },
+        Ended::Restart | Ended::Updated(_) => relaunch(&exe, Startup::Background).map_err(AppError::Relaunch),
     }
 }
 
@@ -213,8 +219,8 @@ fn relaunch(exe: &Path, startup: Startup) -> std::io::Result<()> {
     Ok(())
 }
 
-fn run_instance(startup: Startup, config_path: PathBuf, updater: &Updater) -> Result<Ended, AppError> {
-    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
+/// `failed_update` is what went wrong with an update this process just rolled back.
+fn run_instance(startup: Startup, config_path: PathBuf, updater: &Updater, failed_update: Option<String>) -> Result<Ended, AppError> {
     let _instance = match SingleInstance::acquire() {
         Err(AppError::AlreadyRunning) if startup == Startup::OpenSettings => {
             return match ipc::post_open_settings() {
@@ -228,9 +234,9 @@ fn run_instance(startup: Startup, config_path: PathBuf, updater: &Updater) -> Re
     };
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let cfg = config::load(&config_path)?;
-    let applied = if cfg.auto_update { updater.apply_staged(Version::current()) } else { Ok(None) };
-    if matches!(applied, Ok(Some(_))) {
-        return Ok(Ended::Updated);
+    let applied = if cfg.auto_update && failed_update.is_none() { updater.apply_staged(Version::current()) } else { Ok(None) };
+    if let Ok(Some(version)) = applied {
+        return Ok(Ended::Updated(version));
     }
     let hwnd = create_main_window()?;
     crate::dim::register(hwnd)?;
@@ -243,8 +249,8 @@ fn run_instance(startup: Startup, config_path: PathBuf, updater: &Updater) -> Re
     let last_foreground = unsafe { GetForegroundWindow() };
     let mut app = App { hwnd, config_path, tray, shell, apps: Vec::new(), settings: None, last_foreground, edge_timer: false, edge_failure: FailureLatch::default(), updates: Updates::new(updater.clone()) };
     app.apply(cfg);
-    if let Err(e) = applied {
-        app.report("update", &e.to_string());
+    if let Some(text) = failed_update.or(applied.err().map(|e| e.to_string())) {
+        app.report("update", &text);
     }
     start_timer(hwnd, UPDATE_TIMER, FIRST_UPDATE_TICK_MS)?;
     if startup == Startup::OpenSettings {
