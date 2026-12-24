@@ -926,14 +926,21 @@ impl App {
             Ok(Some(MenuCommand::Settings)) => self.on_open_settings(),
             Ok(Some(MenuCommand::ShowAll)) => self.show_all(),
             Ok(Some(MenuCommand::Reload)) => self.reload(),
-            Ok(Some(MenuCommand::Update)) => {
-                self.updates.restart = true;
-                unsafe { PostQuitMessage(0) }
-            }
+            Ok(Some(MenuCommand::Update)) => self.restart_to_update(),
             Ok(Some(MenuCommand::Exit)) => unsafe { PostQuitMessage(0) },
             Ok(None) => {}
             Err(e) => self.report("tray", &e.to_string()),
         }
+    }
+
+    fn restart_to_update(&mut self) {
+        // the new process exits on a config it can't load, and by then this one is gone
+        if let Err(e) = config::load(&self.config_path) {
+            self.report("update", &format!("not restarted, fix the config first. {e}"));
+            return;
+        }
+        self.updates.restart = true;
+        unsafe { PostQuitMessage(0) }
     }
 
     fn on_update_timer(&mut self) {
