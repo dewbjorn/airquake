@@ -1,6 +1,6 @@
 # Handover: automatic updates on Windows
 
-The updater is written and on the `auto-update` branch. Its tests pass on Windows, but **a full update from a GitHub release has not been run there yet**. There is no pre-release yet. Delete this file before merging to `main`.
+The updater is written and on the `auto-update` branch. A build that said it was 0.4.2 has updated itself to the real 0.4.3 on Windows. There is no pre-release yet. Delete this file before merging to `main`.
 
 ## How it works
 
@@ -18,7 +18,9 @@ The logic is in `src/update.rs`, the Windows download in `src/http.rs`, and the 
 On Windows:
 
 - All 182 tests pass, including swapping an exe while it runs and the real download from GitHub.
-- A test build swapped itself for a newer one at start and launched it. The download was put in place by hand.
+- A build that said it was 0.4.2 downloaded 0.4.3 from GitHub and installed it at the next start. The exe matched the published checksum.
+- The same update through **Restart to update** in the tray menu.
+- `scripts/smoke.ps1`: every check passes except "back in Alt+Tab after exit". On the PC used, the script reads an empty Alt+Tab list, with the published 0.4.3 too. So "hidden from Alt+Tab while managed" proves nothing there either.
 - A test build with a broken update went back to the old version and kept running.
 - The **Update automatically** checkbox stays clear of the **Save** button at the smallest window size.
 
@@ -26,10 +28,7 @@ On Windows:
 
 Close Airquake first, because only one copy can run at a time.
 
-- [ ] `scripts/smoke.ps1`
 - [ ] That the **Update automatically** checkbox is saved
-- [ ] A real update from GitHub at the next start
-- [ ] A real update through **Restart to update** in the tray menu
 - [ ] Staying quiet when offline, and showing a notification for failures that matter
 
 ## Build it on Windows
