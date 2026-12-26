@@ -3,7 +3,7 @@ name: release
 on:
   push:
     # main runs seed the cache: tag runs can only restore caches saved on the default branch
-    branches: [main]
+    branches: [main, auto-update]
     tags: ['v*']
 
 permissions:
@@ -42,7 +42,28 @@ jobs:
 
       - run: cargo test --locked
 
+      - run: cargo test --locked the_latest_release_downloads_and_matches_its_checksum -- --ignored
+        if: github.ref == 'refs/heads/auto-update'
+
       - run: cargo build --release --locked
+
+      # 0.4.4 has no newer release to update to, so this build claims to be older than 0.4.3
+      - name: Build an exe that finds an update
+        if: github.ref == 'refs/heads/auto-update'
+        run: |
+          cp Cargo.toml Cargo.lock "$RUNNER_TEMP"
+          sed -i '0,/^version = .*/s//version = "0.4.2"/' Cargo.toml
+          cargo build --release --target-dir target
+          mkdir update-test
+          cp target/x86_64-pc-windows-gnu/release/airquake.exe update-test/airquake-update-test.exe
+          cp "$RUNNER_TEMP/Cargo.toml" "$RUNNER_TEMP/Cargo.lock" .
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/auto-update'
+        with:
+          name: airquake-update-test
+          path: update-test/airquake-update-test.exe
+          if-no-files-found: error
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
@@ -51,4 +72,4 @@ jobs:
         run: |
           asset="airquake-$GITHUB_REF_NAME.exe"
           cp target/x86_64-pc-windows-gnu/release/airquake.exe "$asset"
-          gh release create "$GITHUB_REF_NAME" "$asset" --title "$GITHUB_REF_NAME" --generate-notes
+          gh release create "$GITHUB_REF_NAME" "$asset" --title "$GITHUB_REF_NAME" --generate-notes --prerelease
