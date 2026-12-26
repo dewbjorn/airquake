@@ -16,7 +16,7 @@ use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CON
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, InSendMessage, KillTimer, PostMessageW,
     GetForegroundWindow, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TranslateMessage,
-    EVENT_SYSTEM_MOVESIZESTART, MSG, WINDOW_EX_STYLE, WM_CLOSE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    EVENT_SYSTEM_MOVESIZESTART, MSG, WINDOW_EX_STYLE, WM_CLOSE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
     WS_OVERLAPPED,
 };
 
@@ -335,7 +335,7 @@ fn message_loop(app: &mut App) -> Result<(), AppError> {
             Event::UpdateChecked => app.on_update_checked(),
             Event::Reload => app.reload(),
             Event::Foreground(hwnd) => app.on_foreground(hwnd),
-            Event::Tray(lparam) => app.on_tray(lparam),
+            Event::TrayMenu => app.on_tray_menu(),
             Event::OpenSettings => app.on_open_settings(),
             Event::MoveSize { started, hwnd } => app.on_move_size(started, hwnd),
             Event::Location(hwnd) => app.on_location(hwnd),
@@ -362,7 +362,7 @@ enum Event {
     UpdateChecked,
     Reload,
     Foreground(HWND),
-    Tray(LPARAM),
+    TrayMenu,
     OpenSettings,
     MoveSize { started: bool, hwnd: HWND },
     Location(HWND),
@@ -386,7 +386,11 @@ fn route(msg: &MSG, main: HWND) -> Event {
         ipc::WM_APP_UPDATE_CHECKED => Event::UpdateChecked,
         ipc::WM_APP_RELOAD => Event::Reload,
         ipc::WM_APP_FOREGROUND => Event::Foreground(HWND(msg.lParam.0 as *mut c_void)),
-        ipc::WM_APP_TRAY => Event::Tray(msg.lParam),
+        ipc::WM_APP_TRAY => match (msg.lParam.0 & 0xFFFF) as u32 {
+            WM_RBUTTONUP => Event::TrayMenu,
+            WM_LBUTTONDBLCLK => Event::OpenSettings,
+            _ => Event::Dispatch,
+        },
         ipc::WM_APP_TASKBAR_CREATED => Event::TaskbarCreated,
         ipc::WM_APP_OPEN_SETTINGS => Event::OpenSettings,
         ipc::WM_APP_LOCATION => Event::Location(HWND(msg.lParam.0 as *mut c_void)),
@@ -931,11 +935,7 @@ impl App {
         }
     }
 
-    fn on_tray(&mut self, lparam: LPARAM) {
-        let event = (lparam.0 & 0xFFFF) as u32;
-        if event != WM_LBUTTONUP && event != WM_RBUTTONUP {
-            return;
-        }
+    fn on_tray_menu(&mut self) {
         match self.tray.show_menu(self.updates.offered()) {
             Ok(Some(MenuCommand::Settings)) => self.on_open_settings(),
             Ok(Some(MenuCommand::ShowAll)) => self.show_all(),
@@ -1123,7 +1123,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZEEND;
+    use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_MOVESIZEEND, WM_LBUTTONUP};
 
     fn msg(hwnd: HWND, message: u32, wparam: usize) -> MSG {
         MSG { hwnd, message, wParam: WPARAM(wparam), ..Default::default() }
@@ -1147,6 +1147,15 @@ mod tests {
             text,
             "0.4.9 could not be started, so the old version stays in use. Airquake will try again with the next release. (Windows error 193)"
         );
+    }
+
+    #[test]
+    fn tray_right_click_opens_the_menu_and_double_click_the_settings() {
+        let main = HWND(1 as *mut c_void);
+        let tray = |event: u32| route(&MSG { lParam: LPARAM(event as isize), ..msg(main, ipc::WM_APP_TRAY, 0) }, main);
+        assert_eq!(tray(WM_RBUTTONUP), Event::TrayMenu);
+        assert_eq!(tray(WM_LBUTTONDBLCLK), Event::OpenSettings);
+        assert_eq!(tray(WM_LBUTTONUP), Event::Dispatch);
     }
 
     #[test]

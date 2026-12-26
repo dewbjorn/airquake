@@ -30,7 +30,7 @@ It works with ordinary Win32 apps, Windows Terminal and Electron apps.
 2. Run it. The settings window opens.
 3. Click **Add** and pick a program. Click **Record** and press the hotkey you want, or type one like `Ctrl+Alt+Backquote`. Then click **Save**.
 
-Airquake runs in the system tray. Run the exe again any time to get back to the settings.
+Airquake runs in the system tray. Double-click its icon to open the settings, or right-click it for the menu. Running the exe again opens the settings too.
 
 Airquake looks for a new release once a day and downloads it in the background. The new version is used the next time Airquake starts, or right away when you pick **Restart to update** in the tray menu. The exe keeps its file name, so `airquake-v0.4.3.exe` can hold a newer version. To turn updates off, clear **Update automatically** in the settings and click **Save**. Versions up to 0.4.3 can't update themselves, so download the next one by hand.
 
