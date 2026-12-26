@@ -8,7 +8,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics, LoadImageW,
     PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IMAGE_ICON, LR_DEFAULTCOLOR,
-    MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use crate::ipc;
@@ -103,15 +103,7 @@ impl Tray {
 
     unsafe fn track_menu(&self, menu: HMENU, update: Option<Version>) -> windows::core::Result<Option<MenuCommand>> {
         unsafe {
-            AppendMenuW(menu, MF_STRING, MenuCommand::Settings.id(), w!("Settings"))?;
-            AppendMenuW(menu, MF_STRING, MenuCommand::ShowAll.id(), w!("Show all"))?;
-            AppendMenuW(menu, MF_STRING, MenuCommand::Reload.id(), w!("Reload config"))?;
-            AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
-            if let Some(version) = update {
-                let label = wide(&format!("Restart to update to {version}"));
-                AppendMenuW(menu, MF_STRING, MenuCommand::Update.id(), PCWSTR(label.as_ptr()))?;
-            }
-            AppendMenuW(menu, MF_STRING, MenuCommand::Exit.id(), w!("Exit"))?;
+            fill_menu(menu, update)?;
             let mut point = POINT::default();
             GetCursorPos(&mut point)?;
             // required so the menu closes when the user clicks elsewhere
@@ -128,6 +120,23 @@ impl Tray {
             PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0))?;
             Ok(MenuCommand::from_id(picked.0 as usize))
         }
+    }
+}
+
+fn fill_menu(menu: HMENU, update: Option<Version>) -> windows::core::Result<()> {
+    unsafe {
+        let title = wide(&format!("Airquake {}", Version::current()));
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(title.as_ptr()))?;
+        AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
+        AppendMenuW(menu, MF_STRING, MenuCommand::Settings.id(), w!("Settings"))?;
+        AppendMenuW(menu, MF_STRING, MenuCommand::ShowAll.id(), w!("Show all"))?;
+        AppendMenuW(menu, MF_STRING, MenuCommand::Reload.id(), w!("Reload config"))?;
+        AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
+        if let Some(version) = update {
+            let label = wide(&format!("Restart to update to {version}"));
+            AppendMenuW(menu, MF_STRING, MenuCommand::Update.id(), PCWSTR(label.as_ptr()))?;
+        }
+        AppendMenuW(menu, MF_STRING, MenuCommand::Exit.id(), w!("Exit"))
     }
 }
 
@@ -196,6 +205,32 @@ fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> windows::core
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuState, GetMenuStringW, MF_BYPOSITION};
+
+    fn menu_labels(update: Option<Version>) -> Vec<String> {
+        unsafe {
+            let menu = CreatePopupMenu().unwrap();
+            fill_menu(menu, update).unwrap();
+            assert_ne!(GetMenuState(menu, 0, MF_BYPOSITION) & MF_GRAYED.0, 0);
+            let labels = (0..GetMenuItemCount(Some(menu)))
+                .map(|i| {
+                    let mut text = [0u16; 64];
+                    let len = GetMenuStringW(menu, i as u32, Some(&mut text), MF_BYPOSITION);
+                    String::from_utf16_lossy(&text[..len as usize])
+                })
+                .collect();
+            DestroyMenu(menu).unwrap();
+            labels
+        }
+    }
+
+    #[test]
+    fn the_menu_starts_with_the_running_version() {
+        let title = concat!("Airquake ", env!("CARGO_PKG_VERSION"));
+        assert_eq!(menu_labels(None), [title, "", "Settings", "Show all", "Reload config", "", "Exit"]);
+        let update = Some("9.9.9".parse().unwrap());
+        assert_eq!(menu_labels(update), [title, "", "Settings", "Show all", "Reload config", "", "Restart to update to 9.9.9", "Exit"]);
+    }
 
     #[test]
     fn app_icon_is_embedded_in_the_exe() {
